@@ -46,7 +46,7 @@
   --shadow: none; --shadow-lg: 0 0 0 1px rgba(255,255,255,.12); --cover-shadow: 0 0 0 1px rgba(255,255,255,.1);
 }
 /* Otomatis on a dark phone: dark app, pages in their own colours (only Malam / Hitam invert them). */
-:root[data-pages="asli"] { --page-filter: none; --page-bg: #fff; --cover-filter: none; }
+:root[data-pages="asli"] { --page-filter: none; --page-bg: #fff; --cover-filter: brightness(.88); } /* covers sit on dark chrome: dimmed a little */
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 16px/1.4 var(--font); }
