@@ -132,7 +132,8 @@ jobs:
   # and the APK is refused unless it carries the certificate installed phones already have (same key as notrix-latest).
   release:
     needs: [web, emulator, signing]
-    if: contains(github.event.head_commit.message, '[release]') || (github.event_name == 'workflow_dispatch' && inputs.release)
+    # Only from main: a [release] commit on any other branch never publishes.
+    if: github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[release]') || (github.event_name == 'workflow_dispatch' && inputs.release))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -183,8 +184,9 @@ jobs:
           Cara pasang: buka halaman ini di HP, download **${APK}**, buka filenya, izinkan pasang dari sumber ini kalau ditanya. Setelah itu buka PDF dari WhatsApp / File Manager, pilih **NoTrix**, lalu **Selalu**."
           if gh release view notrix-latest >/dev/null 2>&1; then
             gh release edit notrix-latest --title "NoTrix ${APP_VERSION} (Android)" --notes "$notes" --prerelease
-            for a in $(gh release view notrix-latest --json assets --jq '.assets[].name'); do gh release delete-asset notrix-latest "$a" -y; done
+            # Upload first, then remove older APKs: a run cancelled in between never leaves the page without an APK.
             gh release upload notrix-latest "$APK" --clobber
+            for a in $(gh release view notrix-latest --json assets --jq '.assets[].name'); do [ "$a" = "$APK" ] || gh release delete-asset notrix-latest "$a" -y; done
           else
             gh release create notrix-latest "$APK" --title "NoTrix ${APP_VERSION} (Android)" --notes "$notes" --prerelease
           fi

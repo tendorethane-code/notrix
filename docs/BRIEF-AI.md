@@ -1,7 +1,10 @@
 # BRIEF FOR SPARRING AIs (GPT / Gemini): copy this whole file
 
-**Round 2** (NoTrix 0.2.2). Round 1 verdicts and everything found since are at the end: do not repeat points
-already decided there unless you have new evidence. Number from G28 (GPT) and M12 (Gemini).
+**Round 3** (NoTrix 0.3.0 release candidate, not released). Round 1 and 2 verdicts are at the end: do not repeat
+points already decided there unless you have new evidence. Number from **G39** (GPT) and **M20** (Gemini).
+New since round 2: the section "Changes since round 2" (read that first). The repository is now public:
+https://github.com/tendorethane-code/notrix (branch main). If you can browse it, you may check the code there and
+label that [verified]; the excerpts below are the real code either way.
 
 You are a sparring partner reviewing an Android app built by another AI (Claude) for one owner. The owner relays your
 answer by copy-paste and does not want to re-explain anything, so everything you need is below. You cannot see the
@@ -30,8 +33,9 @@ Owner's phone: Android 15, mid-range (MediaTek), **Android System WebView 159.0.
 tap to page 1 drawn, with NoTrix already running. Cold start, big files and saving are not measured on the phone yet;
 everything else is from CI emulators and old desktop Chrome builds.
 
-Version 0.2.2 (versionCode 4). Owner's rule now: no new release until the next version is finished and polished;
-the next round of work is a full original visual design (logo, icons, screens) plus your round-2 findings.
+Released: 0.2.2 (versionCode 4). Candidate: 0.3.0 = round-2 fixes + the owner's chosen original design + the items in
+"Changes since round 2". Owner's rule: no release until it is finished and at its best; the only exception is what can
+only be proven on their own phone. This round decides whether 0.3.0 is ready to go to the phone.
 
 ## Architecture
 - **Kotlin shell** (`android/`, no AndroidX, minSdk 26, target 35, ~1050 lines): one Activity (`singleTask`) hosting a
@@ -300,12 +304,12 @@ and the saved file had all 31,750 bytes. Not tested: the overwrite journal after
 - No reflow, no OCR, no form filling/signing, no text editing, no sync, no iOS build.
 
 ## Tests and CI
-- 60 local tests: unit (logic, parts transport incl. retries/abort/changed file, CSP hash), Playwright e2e in mobile
+- 75 local tests (0.3.0 candidate): unit (logic, parts transport incl. retries/abort/changed file, CSP hash, covers), Playwright e2e in mobile
   Chromium (open, zoom, search, themes, annotations, page grid, TTS fallback, Android-shell emulation: parts, retry
-  toast, changed file, tap-to-page-1 timing), and compat tests in real Chrome 113 and 124 (page size, A4 proportions,
+  toast, changed file, tap-to-page-1 timing, font scale, tap targets + contrast in 4 themes, design pieces), and compat tests in real Chrome 113 and 124 (page size, A4 proportions,
   canvas coverage, scroll, loading by parts). A compatibility check parses the bundle with Node 20 (V8 11.3).
 - CI emulator smoke on API 30 (WebView 83: "update WebView" message only), API 34 (WebView 113) and API 35
-  (WebView 124), software GPU. 39 checks on 34/35: resolver (VIEW/BROWSABLE/SEND/SEND_MULTIPLE listed, images and
+  (WebView 124), software GPU, on every push (public repo). 41 checks on 34/35: resolver (VIEW/BROWSABLE/SEND/SEND_MULTIPLE listed, images and
   file:// not), open, render, page geometry measured in the WebView, volume keys, Back returns to the caller, big
   file by parts with no Range header, recents after restart, password PDF, MediaStore grant + copy, native
   save/TTS/brightness via DevTools, refused save chunks, Share (SEND), file:// refused, S1 save-as-copy with process
@@ -313,17 +317,146 @@ and the saved file had all 31,750 bytes. Not tested: the overwrite journal after
 - Emulator noise identified from ApplicationExitInfo/window dumps, not NoTrix: Play services dying takes the app with
   it ("DEPENDENCY DIED ... FontsProvider"); the launcher's ANR dialog stealing key focus. The smoke names these.
 
-## What we want from you (round 2)
-1. Review the 0.2.2 code above: the parts transport (retries, abort, retryFailed, the opened/failed race in load()),
-   the pending-save record and the overwrite journal. Find what can still lose or corrupt a user's file.
-2. The round() → calc() fallback: any visible cost (blurry text layer, misaligned highlights) on WebView 110–124, and a
-   better way if there is one.
-3. Speed: 0.42 s warm open measured on the phone. What should the next measurements be (cold start, 50+ MB scans),
-   and which changes are most likely to cut time to page 1 in this architecture (WebView + PDF.js)?
-4. The next version gets an original visual design (logo, app icon, in-app icons, screens). For a PDF *reader* used
-   daily on a phone, what should the design get right first (reading comfort, one-handed use, night use)? Concrete,
-   testable criteria, not taste.
-5. Anything in rounds 1/0.2.2 decisions below you think is wrong, with evidence.
+## Changes since round 2 (0.3.0 candidate)
+
+### 1. Public repository, release key out of the repo
+The project moved to its own public repo (free CI minutes; the emulator tests now run on every push). Until 0.2.2 the
+signing keystore and its password were committed. In a public repo anyone could then sign an APK that installs as an
+update over the owner's NoTrix, so the keystore is no longer in the repo: same key (installed phones keep updating
+without uninstalling), new strong password, stored as GitHub Actions secrets that the owner pasted in by hand.
+`android/app/build.gradle.kts`:
+```kotlin
+val releaseKeystore = System.getenv("NOTRIX_KEYSTORE")?.takeIf { it.isNotBlank() }?.let { file(it) }
+val releasePassword = System.getenv("NOTRIX_KEYSTORE_PASSWORD")
+signingConfigs {
+    if (releaseKeystore != null && releaseKeystore.exists() && !releasePassword.isNullOrEmpty()) {
+        create("notrix") { storeFile = releaseKeystore; storePassword = releasePassword; keyAlias = "baca"; keyPassword = releasePassword }
+    }
+}
+buildTypes {
+    getByName("release") { isMinifyEnabled = false; signingConfig = signingConfigs.findByName("notrix") ?: signingConfigs.getByName("debug") }
+    getByName("debug") { signingConfigs.findByName("notrix")?.let { signingConfig = it } }
+}
+```
+`.github/workflows/android.yml` (trigger: push to any branch + manual dispatch; jobs web, signing, emulator x3, release):
+```yaml
+  signing:   # every push: the key in the secrets opens and is the installed app's key; missing secrets only warn
+    steps:
+      - env: { KS_B64: "${{ secrets.NOTRIX_KEYSTORE_B64 }}", KS_PW: "${{ secrets.NOTRIX_KEYSTORE_PASSWORD }}" }
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PW" ]; then echo "::warning::… not set: a release would fail"; exit 0; fi
+          k="$RUNNER_TEMP/check.keystore"
+          printf '%s' "$KS_B64" | base64 -d > "$k" || { echo "::error::not valid base64"; exit 1; }
+          got=$(keytool -list -v -keystore "$k" -storepass "$KS_PW" -alias baca 2>/dev/null | sed -n 's/.*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f')
+          rm -f "$k"
+          [ -n "$got" ] || { echo "::error::does not open with the password"; exit 1; }
+          [ "$got" = "f97254c97a75954640812fdb7cd2be4b16fcaf52918237e7fb784bcabb0e24f4" ] || { echo "::error::not the installed app's key"; exit 1; }
+  release:
+    needs: [web, emulator, signing]
+    if: github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[release]') || (github.event_name == 'workflow_dispatch' && inputs.release))
+    steps:   # (checkout, node, java …)
+      - name: Release key from secrets   # fails when a secret is empty; writes $RUNNER_TEMP/notrix.keystore, NOTRIX_KEYSTORE=… to $GITHUB_ENV
+      - name: Build APK                  # env NOTRIX_KEYSTORE_PASSWORD from secrets; ./gradlew assembleRelease; rm -f "$NOTRIX_KEYSTORE"
+      - name: Signed with the installed app's key?
+        run: |
+          got=$("$bt/apksigner" verify --print-certs "NoTrix-${APP_VERSION}.apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          [ "$got" = "f97254c9…0e24f4" ] || { echo "::error::wrong signing certificate"; exit 1; }
+      - name: Publish notrix-latest      # git tag -f + push; gh release upload --clobber FIRST, then delete older assets
+```
+Workflow-level `concurrency: { group: notrix-android-${{ github.ref }}, cancel-in-progress: true }`. Tested: locally
+(right key passes, wrong password and a cut-off value fail, empty secrets warn) and on GitHub with the owner's secrets
+("release key OK" with the expected fingerprint). The release job itself has not run yet in the new repo.
+
+### 2. Phone font size (round-2 M18)
+The WebView has always had `textZoom = 100`, so Android's font size setting was ignored. Raising textZoom would also
+scale the PDF.js text layer (selection would drift off the words), so it stays 100 and the page scales only its own UI
+text. Kotlin sends `fontScale` in the `ready` reply and in a `system` event from `onConfigurationChanged`
+(`fontScale` added to the activity's `android:configChanges`). Page:
+```js
+export function uiFontScale(f) { const n = Number(f); if (!Number.isFinite(n) || n <= 0) return 1;
+  return Math.min(1.6, Math.max(0.85, Math.round(n * 100) / 100)); }           // logic.js (unit-tested)
+function setFontScale(f) { const fs = uiFontScale(f);                              // main.js
+  document.documentElement.style.setProperty("--fs", String(fs));
+  document.documentElement.classList.toggle("fs-large", fs >= 1.15); }
+```
+All 57 UI font sizes in `app.css` became `calc(Npx * var(--fs, 1))`, shorthands included
+(`font: 650 calc(19px * var(--fs, 1))/1.25 var(--serif)`); no rule under `.pdfViewer`/`.textLayer` is touched. At
+`fs-large` the edit bar drops the "Selesai" label (icon + aria-label stay) so "Simpan" stays on screen; status lines
+wrap (2-line clamp) instead of being cut. e2e test: with fontScale 1.3 the reader title is 1.3x and the PDF text layer
+span keeps exactly the same computed font-size; 3 is capped to 1.6.
+
+### 3. Tap targets and contrast (round-2 M18)
+A measuring audit (not eyeballing) over shelf, settings, book menu, reader, view sheet, contents, find, page grid,
+go-to dialog, autoscroll and edit bar found: icon buttons 44 px, chips 34, book-menu button 36x40, colour swatches 28,
+page slider 32, find field 42, edit pills 40; Sepia grey 4.0–4.4:1, the red "Hapus" 3.7–4.4:1. Fixes: icon buttons
+48, slider and find field 48 tall, swatches 32 with 16 px gaps, and for compact controls an invisible tap area:
+```css
+.chip, .chip-btn, .pill-btn, .tab, .text-btn, .swatch, .page-btn, .icon-btn.sm { position: relative; }
+.chip::before, …, .doc-more::before { content: ""; position: absolute; left: 50%; top: 50%;
+  width: max(100%, 48px); height: max(100%, 48px); transform: translate(-50%, -50%); }
+```
+Greys and a per-theme `--danger` recomputed to >= 4.6:1 on every surface they sit on. The audit is now an e2e test:
+for every visible control on top, `elementFromPoint` at centre ±23 px in both axes must hit the control; text contrast
+(WCAG AA, effective background = first opaque ancestor) in all four themes. It fails on the old 44 px buttons and on
+the old Sepia grey. Not audited: the read-aloud bar (no TTS voice in the test browser).
+
+### 4. Original design (the owner chose each from rendered options)
+- Wordmark "Kolofon": Cinzel capitals (OFL, outlined into SVG paths at build time, font not shipped) between gilt
+  rules; inline SVG in the header with `role="img" aria-label="NoTrix"`.
+- Icons: all 44 redrawn as one set. Each `<symbol>` holds two drawings: two-tone (line + 17% fill) shown normally, and
+  a solid one (shape filled, details cut out with an SVG `<mask>` defined inside the symbol) shown when the button is
+  pressed/selected. Switched with inherited custom properties, because CSS selectors cannot reach into `<use>`:
+```html
+<symbol id="i-bookmark" viewBox="0 0 24 24"><mask id="icm-bookmark" maskUnits="userSpaceOnUse" …>…</mask>
+  <g style="display:var(--ic-off,inline)">…two-tone…</g><g style="display:var(--ic-on,none)"><rect … mask="url(#icm-bookmark)"/></g></symbol>
+```
+```css
+.icon-btn[aria-pressed="true"], .tool[aria-pressed="true"] svg, .seg button[aria-pressed="true"] svg, … { --ic-off: none; --ic-on: inline; }
+```
+  Checked by screenshot in Chromium and real Chrome 113 (light and dark): identical, pressed states solid.
+- Placeholder cover "Kain" for a PDF without a thumbnail (e.g. the extra files of a multi-share, a locked PDF): a
+  cloth binding whose colour comes from an FNV-1a hash of the title, title in gold, inserted with `innerHTML`. Title
+  escaping: `s.replace(/[&<>"']/g, …)` to entities; unit tests: markup in a file name stays text, ids unique per cover,
+  wrap/cut rules.
+- Empty shelf illustration "Rak & Segel": inline SVG coloured by CSS variables per theme.
+
+### 5. Smaller changes
+- Otomatis theme on a dark phone: the app chrome goes dark but PDF pages are NOT inverted (only an explicit Malam/Hitam
+  inverts them); covers are still dimmed (brightness .88) because they sit on dark chrome. Owner's choice.
+- "Timpa" (overwrite) now checks free space first (`File.usableSpace` of the journal dir, or of the app's files dir for
+  a local copy, must exceed the file size + 8 MB) and says how many MB are missing; the original is not touched.
+  Built and code-reviewed only: not exercised on a device or emulator.
+- CI emulator smoke on API 35: once in 4 runs (same code) the step "Back returns to the app below" failed: the app
+  logged `moved to back: true` (moveTaskToBack) yet `dumpsys` showed NoTrix as top resumed activity a few seconds
+  later. The other 3 runs, and every API 30/34 run, passed. Cause unknown; the failure dump now prints the home
+  activity, the task stack, any "not responding" window and window-manager events. On a real phone the app below is
+  WhatsApp or the file manager, not the emulator launcher.
+
+### Test status of the candidate (commit 1a8f6bd and later)
+Local: 75/75 (unit + Playwright mobile Chromium + real Chrome 113 and 124). CI: web, signing, emulator API 30 (7/7
+checks, WebView 83 only checks the "update WebView" message), API 34 (41/41) and API 35 (41/41) green.
+Not proven anywhere yet: the release job end to end; installing 0.3.0 over 0.2.2 on the phone; cold start and 50+ MB
+scans on the phone; real WhatsApp/Telegram shares; TTS voice; recovery after the app is killed in the middle of
+"Timpa"; the free-space refusal; the font-size path on the real phone.
+
+## What we want from you (round 3)
+1. **Release safety.** Read the signing setup and the workflow. Can it publish an APK the installed app will refuse,
+   leak the key or password (logs, `GITHUB_ENV`, cache, artifacts, forks, a manual run on another branch), or leave the
+   release page broken? Is the fingerprint check sound (apksigner output format, v1/v2/v3, rotation)?
+2. **Font scale.** Pitfalls of `calc(Npx * var(--fs))` inside `font` shorthands on WebView 110–159;
+   `onConfigurationChanged` for fontScale with `configChanges`; layouts sized in px that will clip at 1.3–1.6; is capping
+   at 1.6 acceptable for accessibility; anything that still ignores the phone's setting (dialogs, toasts, PDF.js UI)?
+3. **Icons.** Risks of `<mask>` inside `<symbol>` used through `<use>` many times, and of `display: var(--x)` switching,
+   on WebView 110–159: rendering bugs, performance on a mid-range phone, hit testing, accessibility of the pressed state.
+4. **Placeholder covers.** Any injection path from a file name into the cover SVG or elsewhere (`innerHTML`), memory or
+   jank with many covers on the shelf.
+5. **Free-space check.** Is `File.usableSpace` the right measure on Android 15 for the journal / app files directory;
+   is 8 MB margin sensible; anything that can still fill the disk mid-write?
+6. **The API 35 Back flake.** What can bring an activity back to the top after `moveTaskToBack(true)` returned true,
+   and is there a real-phone risk (Android 15, predictive back, `onBackPressed` deprecation)?
+7. **Release gate.** Given the status above, what would you block 0.3.0 on, and what exactly should the owner try on the
+   phone first (ordered checklist, each item with what "pass" looks like)?
+8. Anything in earlier decisions below you think is wrong, with evidence.
 
 ## Round 1 verdicts (Claude, checked against the code; shipped in 0.2.2)
 Accepted and done:
