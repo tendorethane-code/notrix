@@ -195,6 +195,12 @@ if front; then
   echo "--- diagnosis ---"
   adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity|mFocusedApp" | head -3
   adb shell dumpsys window | grep -m2 -E "mCurrentFocus|mFocusedApp"
+  # Was there anything to go back to? (run 50455793533, API 35: "moved to back: true", yet NoTrix came back on top)
+  home=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | tail -1)
+  echo "home activity: $home (pid: $(adb shell pidof "${home%%/*}" 2>/dev/null || echo none))"
+  adb shell dumpsys activity activities | grep -E "^ *\* Task\{|realActivity=|isSleeping|mLastPausedActivity" | head -12
+  adb shell dumpsys window | grep -i -m3 "not responding" || echo "no 'not responding' window"
+  adb logcat -d -b events | grep -E "am_anr|am_crash|am_proc_died|wm_task_moved|wm_set_resumed_activity|am_home_stack" | tail -12
   adb logcat -d -b main,system,crash | grep -E "ANR|FATAL|AndroidRuntime|Input dispatching timed out|BACA|onBackPressed|OnBackInvoked" | tail -40
   log | tail -20
   echo "---"
