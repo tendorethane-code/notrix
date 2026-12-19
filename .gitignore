@@ -9,3 +9,4 @@ ci-out/
 android/.kotlin/
 *.keystore
 *.jks
+__pycache__/

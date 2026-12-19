@@ -203,6 +203,46 @@ test("password-protected PDF: wrong then right password", { skip }, async () => 
   await ctx.close();
 });
 
+test("design 0.3.0: wordmark, empty-shelf art, cloth cover for a PDF without thumbnail", { skip }, async () => {
+  const { ctx, page, errors } = await phone();
+  // header: outlined wordmark with an accessible name, no live text that depends on the phone's fonts
+  assert.equal(await page.getAttribute(".brand h1 svg.wordmark", "aria-label"), "NoTrix");
+  const wm = await page.locator(".brand h1 svg.wordmark").boundingBox();
+  assert.ok(wm.height >= 36 && wm.height <= 44 && wm.width > 100, `wordmark ${wm.width}x${wm.height}`);
+  // empty shelf: the Rak & Segel drawing, drawn (not a broken <use>)
+  assert.ok(await page.isVisible("#emptyState .empty-art"));
+  assert.ok((await page.$$("#emptyState .empty-art path")).length >= 6);
+  // a locked PDF, cancelled at the password: shelf entry without thumbnail -> cloth cover with its title
+  await openFile(page, "kunci.pdf");
+  await page.waitForSelector("#pwDlg[open]");
+  await page.click("#pwDlg [data-cancel]");
+  await page.waitForFunction(() => document.querySelector("#home:not([hidden]) .cover .ph-cover, #home .hero-cover .ph-cover"));
+  const t = await page.evaluate(() => [...document.querySelectorAll(".ph-cover text")].map((n) => n.textContent));
+  assert.ok(t.includes("kunci"), `cover text: ${t}`);
+  assert.equal(await page.$$eval(".cover use[href='#i-doc'], .hero-cover use[href='#i-doc']", (n) => n.length), 0, "generic doc glyph still used");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("design 0.3.0: icons are two-tone, a pressed button switches to the solid drawing", { skip }, async () => {
+  const { ctx, page, errors } = await phone();
+  await openBook(page);
+  const state = () => page.evaluate(() => {
+    const svg = document.querySelector("#bookmarkBtn svg");
+    const cs = getComputedStyle(svg);
+    return [document.getElementById("bookmarkBtn").getAttribute("aria-pressed"), cs.getPropertyValue("--ic-on").trim(), cs.getPropertyValue("--ic-off").trim()];
+  });
+  assert.deepEqual(await state(), ["false", "", ""], "normal = two-tone (defaults)");
+  await page.evaluate(() => document.getElementById("bookmarkBtn").click());
+  assert.deepEqual(await state(), ["true", "inline", "none"], "pressed = solid");
+  // every icon the page uses exists in the sprite
+  const missing = await page.evaluate(() => [...new Set([...document.querySelectorAll("use")].map((u) => u.getAttribute("href")))]
+    .filter((h) => h.startsWith("#") && !document.querySelector(h)));
+  assert.deepEqual(missing, []);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
 test("broken file: friendly message, back to home", { skip }, async () => {
   const { ctx, page } = await phone();
   await openFile(page, "rusak.pdf");

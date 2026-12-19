@@ -1,6 +1,7 @@
 // Home screen: "Lanjut baca" card + the shelf (grid or list), filters, sort, name search, per-file menu.
 import { docStatus, libraryView, displayName, humanSize, timeAgo, SORTS } from "./logic.js";
 import { $, store, toast, showMenu, icon, onLongPress } from "./ui.js";
+import { clothCover } from "./covers.js";
 
 export function initLibrary(app) {
   const { host } = app;
@@ -19,7 +20,7 @@ export function initLibrary(app) {
       img.src = meta.thumb;
       img.decoding = "async";
       c.append(img);
-    } else c.innerHTML = icon("i-doc");
+    } else c.innerHTML = clothCover(displayName(doc.name));
     return c;
   }
 
