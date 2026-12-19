@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  sanitizeSettings, DEFAULT_SETTINGS, effectiveTheme, parsePageInput, percent, humanSize, timeAgo,
+  sanitizeSettings, DEFAULT_SETTINGS, effectiveTheme, keepsPageColors, parsePageInput, percent, humanSize, timeAgo,
   displayName, upsertRecent, toggleBookmark, fileId, doubleTapTarget, flattenOutline, pageAtFraction, clampPage, lowerCssRound,
   docStatus, libraryView, speechChunks, annotatedName,
 } from "../web/js/logic.js";
@@ -22,6 +22,11 @@ test("theme auto follows the system", () => {
   assert.equal(effectiveTheme("auto", false), "terang");
   assert.equal(effectiveTheme("hitam", false), "hitam");
   assert.equal(effectiveTheme("??", true), "terang");
+  // Otomatis on a dark phone keeps page colours; Malam/Hitam (explicit) and a light phone do not change pages
+  assert.equal(keepsPageColors("auto", true), true);
+  assert.equal(keepsPageColors("auto", false), false);
+  assert.equal(keepsPageColors("malam", true), false);
+  assert.equal(keepsPageColors("hitam", true), false);
 });
 
 test("page input parsing", () => {

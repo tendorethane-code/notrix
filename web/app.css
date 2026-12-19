@@ -45,6 +45,8 @@
   --page-filter: invert(1) hue-rotate(180deg) contrast(.9); --page-bg: #000; --cover-filter: brightness(.8);
   --shadow: none; --shadow-lg: 0 0 0 1px rgba(255,255,255,.12); --cover-shadow: 0 0 0 1px rgba(255,255,255,.1);
 }
+/* Otomatis on a dark phone: dark app, pages in their own colours (only Malam / Hitam invert them). */
+:root[data-pages="asli"] { --page-filter: none; --page-bg: #fff; --cover-filter: none; }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 16px/1.4 var(--font); }
@@ -371,7 +373,8 @@ svg { width: 24px; height: 24px; display: block; flex: none; }
 .theme-row button[aria-pressed="true"] .sw { outline: 2.5px solid var(--accent); outline-offset: 3px; }
 .sw { width: 46px; height: 46px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-strong); display: block; position: relative; }
 .sw::after { content: "Aa"; position: absolute; inset: 0; display: grid; place-items: center; font: 600 15px var(--serif); color: var(--ink); }
-.sw-auto { background: linear-gradient(135deg, #fff 50%, #1f1f1f 50%); --ink: transparent; }
+.sw-auto { background: radial-gradient(circle at 50% 50%, #fff 0 12px, transparent 12.5px), linear-gradient(135deg, #f6f3ee 50%, #1f1f1f 50%); --ink: #222; }
+.sw-auto::after { font-size: 11px; }
 .sw-terang { background: #fff; --ink: #222; } .sw-sepia { background: #f1e3c6; --ink: #4a3825; }
 .sw-malam { background: #1f1f1f; --ink: #ddd; } .sw-hitam { background: #000; --ink: #ccc; }
 .bright-row { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 6px 6px 6px 12px; border-radius: 16px; background: var(--surface-2); color: var(--muted); }

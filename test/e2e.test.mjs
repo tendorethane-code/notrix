@@ -28,8 +28,8 @@ after(async () => {
   srv?.close();
 });
 
-async function phone(width = 360, height = 760) {
-  const ctx = await browser.newContext({ viewport: { width, height }, isMobile: true, hasTouch: true });
+async function phone(width = 360, height = 760, colorScheme = "light") {
+  const ctx = await browser.newContext({ viewport: { width, height }, isMobile: true, hasTouch: true, colorScheme });
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -145,6 +145,46 @@ test("bookmark, night theme, then reopen resumes at the same page", { skip }, as
   await page.waitForFunction(() => window.__baca.viewer.currentPageNumber === 33);
   assert.match(await page.textContent("#toast"), /Lanjut dari halaman 33/);
   assert.equal(await page.getAttribute("#bookmarkBtn", "aria-pressed"), "true");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("Otomatis on a dark phone: dark app, pages not inverted; Malam inverts, back to Otomatis restores", { skip }, async () => {
+  const { ctx, page, errors } = await phone(360, 760, "dark");
+  await openBook(page);
+  const state = () => page.evaluate(() => ({
+    theme: document.documentElement.dataset.theme,
+    pages: document.documentElement.dataset.pages ?? null,
+    filter: getComputedStyle(document.querySelector(".canvasWrapper")).filter,
+    pageBg: getComputedStyle(document.querySelector(".pdfViewer .page")).getPropertyValue("--page-bg-color").trim(),
+    bar: getComputedStyle(document.body).backgroundColor,
+  }));
+  let s = await state();
+  assert.equal(s.theme, "malam", "dark phone + Otomatis = dark app");
+  assert.equal(s.pages, "asli");
+  assert.equal(s.filter, "none", "pages keep their own colours");
+  assert.equal(s.pageBg, "#fff");
+  assert.equal(s.bar, "rgb(20, 21, 23)", "app chrome is the Malam colour");
+
+  await page.evaluate(() => document.getElementById("moreBtn").click());
+  await page.click('#themeRow [data-theme="malam"]');
+  s = await state();
+  assert.equal(s.pages, null);
+  assert.match(s.filter, /invert/, "explicit Malam still inverts");
+  assert.equal(s.pageBg, "#1f1f1f");
+  await page.click('#themeRow [data-theme="auto"]');
+  s = await state();
+  assert.equal(s.filter, "none");
+  assert.equal(await page.getAttribute('#themeRow [data-theme="auto"]', "aria-pressed"), "true");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("Otomatis on a light phone: Terang, no attribute left behind", { skip }, async () => {
+  const { ctx, page, errors } = await phone();
+  await openBook(page);
+  assert.deepEqual(await page.evaluate(() => [document.documentElement.dataset.theme, document.documentElement.dataset.pages ?? null,
+    getComputedStyle(document.querySelector(".canvasWrapper")).filter]), ["terang", null, "none"]);
   assert.deepEqual(errors, []);
   await ctx.close();
 });

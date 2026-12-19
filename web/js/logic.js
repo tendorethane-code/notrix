@@ -103,6 +103,12 @@ export function effectiveTheme(theme, systemDark) {
   return THEMES.includes(theme) ? theme : "terang";
 }
 
+// Otomatis on a dark phone: the app goes dark but PDF pages keep their own colours (owner's pick for 0.3.0);
+// only an explicit Malam or Hitam inverts the pages.
+export function keepsPageColors(theme, systemDark) {
+  return theme === "auto" && !!systemDark;
+}
+
 export function isDarkTheme(t) {
   return t === "malam" || t === "hitam";
 }

@@ -3,7 +3,7 @@
 // autoscroll.js (Gulir otomatis). Shared UI helpers: ui.js. Pure logic: logic.js.
 import "./polyfills.js";
 import {
-  sanitizeSettings, effectiveTheme, isDarkTheme, parsePageInput, percent, humanSize,
+  sanitizeSettings, effectiveTheme, isDarkTheme, keepsPageColors, parsePageInput, percent, humanSize,
   displayName, toggleBookmark, doubleTapTarget, flattenOutline, clampPage, lowerCssRound,
 } from "./logic.js";
 import { createHost } from "./host.js";
@@ -944,6 +944,8 @@ let systemDark = mql.matches; // the Android shell overrides this with the phone
 function applyTheme() {
   const t = effectiveTheme(settings.theme, systemDark);
   html.dataset.theme = t;
+  if (keepsPageColors(settings.theme, systemDark)) html.dataset.pages = "asli";
+  else delete html.dataset.pages;
   document.querySelectorAll("#themeRow button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.theme === settings.theme)));
   requestAnimationFrame(() => {
     const color = getComputedStyle(document.body).getPropertyValue("--bg").trim() || "#f6f3ee";

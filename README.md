@@ -32,7 +32,7 @@ Tanpa kunci itu (lokal, tes) APK ditandatangani kunci debug Android.
 | Gulir otomatis | Halaman jalan sendiri, atur kecepatan, sentuh = berhenti sebentar. |
 | Zoom | Cubit (gaya viewer Firefox: langsung ikut jari, lalu digambar ulang tajam), ketuk 2x = zoom 2x di titik itu / balik pas lebar. |
 | Cara baca | Gulir ke bawah (default), Per halaman (geser kiri/kanan, ketuk pinggir kiri/kanan) atau 2 halaman berdampingan (tablet / HP miring). Ketuk tengah = sembunyikan/munculin bar (layar penuh). |
-| Warna | Otomatis (ikut mode gelap HP), Terang, Sepia, Malam (kertas gelap, tulisan terang), Hitam (AMOLED). |
+| Warna | Otomatis (ikut mode gelap HP: tampilan app jadi gelap, tapi halaman PDF tetap warna aslinya; sejak 0.3.0), Terang, Sepia, Malam (kertas gelap, tulisan terang), Hitam (AMOLED). Cuma Malam dan Hitam yang membalik warna halaman. |
 | Cari | Semua hasil ditandai, hitungan "2/17", lompat maju/mundur, nggak peduli huruf besar/kecil & tanda aksen. |
 | Navigasi | Daftar isi (dengan nomor halaman, bab yang lagi dibaca ditandai), tanda halaman (pita) dengan cuplikan teks, ke halaman (angka atau persen, mis. `50%`), slider, pegangan gulir cepat di kanan. |
 | Lain-lain | Kecerahan khusus di app (setelan HP nggak diubah), kunci rotasi, tombol volume buat ganti halaman, layar tetap nyala saat baca, putar halaman, PDF berpassword, tautan di PDF (dalam dokumen lompat, luar dibuka di browser), teks bisa diseleksi & disalin, isian formulir tampil, info dokumen, bagikan file. |
