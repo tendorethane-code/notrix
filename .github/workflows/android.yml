@@ -47,6 +47,28 @@ jobs:
         run: node scripts/compat-check.mjs
 
   # Separate job: the emulator needs the disk space that Playwright's browser would take.
+  # Cheap check on every push: the release key in the secrets opens with its password and is the key of the
+  # installed app. Missing secrets only warn (tests do not need them); a wrong key fails here, long before a release.
+  signing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Release key in the secrets = the installed app's key
+        env:
+          KS_B64: ${{ secrets.NOTRIX_KEYSTORE_B64 }}
+          KS_PW: ${{ secrets.NOTRIX_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PW" ]; then
+            echo "::warning::secrets NOTRIX_KEYSTORE_B64 / NOTRIX_KEYSTORE_PASSWORD not set: a release would fail"; exit 0
+          fi
+          k="$RUNNER_TEMP/check.keystore"
+          printf '%s' "$KS_B64" | base64 -d > "$k" || { echo "::error::NOTRIX_KEYSTORE_B64 is not valid base64 (cut off or extra characters?)"; exit 1; }
+          got=$(keytool -list -v -keystore "$k" -storepass "$KS_PW" -alias baca 2>/dev/null | sed -n 's/.*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f')
+          rm -f "$k"
+          [ -n "$got" ] || { echo "::error::the keystore does not open with NOTRIX_KEYSTORE_PASSWORD (or alias baca is missing)"; exit 1; }
+          [ "$got" = "f97254c97a75954640812fdb7cd2be4b16fcaf52918237e7fb784bcabb0e24f4" ] || { echo "::error::the key in the secrets is not the installed app's key"; exit 1; }
+          echo "release key OK: certificate SHA-256 $got"
+
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -109,7 +131,7 @@ jobs:
   # The release key is not in the repo: it comes from the secrets NOTRIX_KEYSTORE_B64 + NOTRIX_KEYSTORE_PASSWORD,
   # and the APK is refused unless it carries the certificate installed phones already have (same key as notrix-latest).
   release:
-    needs: [web, emulator]
+    needs: [web, emulator, signing]
     if: contains(github.event.head_commit.message, '[release]') || (github.event_name == 'workflow_dispatch' && inputs.release)
     runs-on: ubuntu-latest
     timeout-minutes: 20
