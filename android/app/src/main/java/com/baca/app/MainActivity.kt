@@ -438,7 +438,12 @@ class MainActivity : Activity() {
                 Thread {
                     val e = docs.overwrite(id, f)
                     f.delete()
-                    savedEvent(token, e, if (e == null) "Gagal menimpa file ini. File lamanya tetap utuh." else null)
+                    val short = docs.lastShortBy
+                    savedEvent(token, e, when {
+                        e != null -> null
+                        short > 0 -> "Ruang HP kurang ${(short + (1L shl 20) - 1) shr 20} MB buat menimpa dengan aman. File lamanya tetap utuh."
+                        else -> "Gagal menimpa file ini. File lamanya tetap utuh."
+                    })
                 }.start()
             }
             "copy" -> {

@@ -116,10 +116,25 @@ class DocStore(private val ctx: Context) {
      * in a journal first: if writing fails it is written back at once, and if NoTrix dies mid-write it is written
      * back at the next start ([recoverOverwrites]).
      */
+    /** Bytes still missing when the last overwrite was refused for lack of free space, else 0. */
+    @Volatile var lastShortBy = 0L
+
+    // Overwriting needs room for one more copy (the backup or the temp file) before the original is touched
+    // (Gemini M12): refuse up front instead of failing half-way on a full phone.
+    private fun roomFor(where: File, need: Long): Boolean {
+        val want = need + (8L shl 20)
+        val free = where.usableSpace
+        lastShortBy = if (free < want) want - free else 0L
+        if (lastShortBy > 0) Log.w(TAG, "overwrite refused: ${lastShortBy shr 20} MB short")
+        return lastShortBy == 0L
+    }
+
     fun overwrite(id: String, src: File): Entry? {
+        lastShortBy = 0L
         val e = get(id) ?: return null
         try {
             if (e.local) {
+                if (!roomFor(dir, src.length())) return null
                 val dst = localFile(id)
                 val tmp = File(dir, "$id.new")
                 copySynced(src, tmp)
@@ -129,9 +144,10 @@ class DocStore(private val ctx: Context) {
                 val uri = Uri.parse(e.uri)
                 val bak = File(journal, "$id.bak")
                 val mark = File(journal, "$id.writing")
+                val expected = sizeOf(uri)
+                if (!roomFor(journal, if (expected >= 0) expected else src.length())) return null
                 // The backup must be complete and on disk before the original is touched (Gemini M12, GPT G32).
                 try {
-                    val expected = sizeOf(uri)
                     val n = ctx.contentResolver.openInputStream(uri)?.use { input -> bak.outputStream().use { out -> copyCapped(input, out, Long.MAX_VALUE).also { out.fd.sync() } } }
                         ?: return null
                     if (expected >= 0 && n != expected) throw java.io.IOException("backup has $n of $expected bytes")

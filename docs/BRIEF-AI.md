@@ -356,7 +356,7 @@ Rejected or already done, with the reason:
 - M9 `trusted` not volatile: it is `@Volatile` [verified]. M10 volume keys vs TTS: volume keys are released while
   TTS speaks (`onSpeaking`) [verified]. G20 scrubber: exists (drag handle with page bubble). G18 position restore:
   exists (per PDF fingerprint: page, offset, zoom). G25 `onNewIntent`: handled. G26: the APK has no native libs.
-  G27: release signed with a fixed key in the repo. M2 insets: system bars + display cutout already applied;
+  G27: release signed with a fixed key (since 0.3.0 no longer in the repo: CI secrets + certificate check). M2 insets: system bars + display cutout already applied;
   predictive back is only enforced for targetSdk 36 [reasoned, not checked on the phone].
 - G13 `addWebMessageListener` needs AndroidX (the shell has none). Risk judged low: the page loads only the app's
   own files, no iframes, other hosts get 403; CSP adds `frame-src 'none'`.
@@ -376,3 +376,37 @@ Found by Claude after round 1 while adding the Android 15 emulator (not raised b
   the screen was not blank; it now checks page width, A4 proportions, canvas coverage and scroll extent.
 - The random app deaths in CI were Android's "DEPENDENCY DIED: depends on provider com.google.android.gms/.fonts.
   provider.FontsProvider in dying proc" (ApplicationExitInfo): the emulator's Play services died.
+
+## Round 2 verdicts (Claude, checked against the code; in 0.3.0, not released yet)
+Fixed, each with its own test unless marked otherwise:
+- G28 a part could hang forever: every try has a 15 s deadline (its own AbortController); abort also ends retry waits.
+- G38 permanent errors (400/403/404/410/416) are reported at once, not retried.
+- G30 a file of unknown size is read by parts too, never loaded whole.
+- G29 "Coba lagi" no longer lives only in an 8 s toast: a pill (48 px, thumb zone) stays while parts are failing.
+- G31 same-length changes: `X-Doc-Version` = SHA-256 of length + first and last 4 KB, cached per fstat identity.
+  Content-based on purpose: an identity-based version flagged every WhatsApp PDF as "changed" once its background
+  copy finished (found by Claude while fixing this).
+- G33/M13 save-as-copy: the pending record goes "picking" -> "writing" (with the destination URI, write grant taken
+  as persistable) and a "writing" record is resumed at next start; if it still fails, the PDF is kept on the shelf.
+  The 24 h cleanup spares the files a pending record points to; records older than 7 days are dropped.
+- G32/M12 overwrite journal: backup byte count checked against the source and fsynced, mark written atomically and
+  holding the URI, journaled entries pinned (no eviction, permission kept) until recovery ends; recovery deletes the
+  mark only after the restore was written and fsynced. Free space for the backup is now checked first (M12 point 4,
+  added after the first 0.3.0 pass; built, not tested on a device).
+- G34 SHA-256 of the whole save, checked at commit. Round 1's "in-process, so no corruption" argument was incomplete
+  (it ignored base64/JSON handling and bugs on our side); GPT was right.
+- M15 a part that fails in the gap between PDF.js opening and `opened = true` is no longer lost: right after that
+  line the transport's failure count (and a "changed" flag) is checked and shows the "Coba lagi" pill.
+- M14 (part): a "file changed" failure is never offered to "Coba lagi"; `sleep` is abortable.
+- M18/G37 (part): Otomatis on a dark phone now darkens the app only; pages are inverted only by an explicit Malam or
+  Hitam. Hitam text is #d8d4cc on #000 (not white).
+Rejected, with the reason:
+- M14 "two requests for the same chunk": PDF.js 6.5 asks for a chunk once (`_requestsByChunk`) and only again after
+  its data arrived; `retryFailed()` only re-requests parts that failed [verified in the bundled source].
+- M12 "URI lost when the entry is evicted": the URI is in the mark file. The real gap next to it (the write grant
+  released on eviction) was fixed by pinning.
+Kept: M19/XFA on (forms that are XFA-only would show blank; no exploit known in 6.5.438). M17/G35 calc() fallback for
+WebView < 125 (the owner's WebView 159 never uses it; compat tests in Chrome 113/124 pass).
+Open, needs the owner's phone: G36/M16 cold start and 50+ MB scans (the app already records tap-to-first-page,
+cold starts included); M18 font scale 1.3 and one-handed use; S4 memory while saving a big PDF.
+
