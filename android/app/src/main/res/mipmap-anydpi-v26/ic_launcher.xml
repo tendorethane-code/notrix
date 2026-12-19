@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NoTrix · Segel Lilin (Merah Anggur). Seal and monochrome layers rendered from design/logo/notrix-icon-*.svg by
+     design/logo/tools/rasterize.mjs: paper background (drawable gradient), wax seal foreground (inside the 66 dp safe zone),
+     monochrome silhouette for Android 13+ themed icons. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_bg" />
+    <foreground android:drawable="@mipmap/ic_launcher_fg" />
+    <monochrome android:drawable="@mipmap/ic_launcher_mono" />
+</adaptive-icon>

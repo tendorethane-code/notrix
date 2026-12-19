@@ -1,0 +1,14 @@
+{
+  "name": "baca",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "vendor": "node scripts/vendor.mjs",
+    "serve": "node scripts/serve.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.js test/*.test.mjs"
+  },
+  "devDependencies": {
+    "lightningcss": "^1.33.0",
+    "pdfjs-dist": "6.5.438"
+  }
+}

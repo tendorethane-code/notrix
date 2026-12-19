@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paper behind the wax seal (same colours as design/logo/notrix-icon-bg.svg; its fibre texture is invisible at
+     launcher size, so a gradient keeps the APK ~400 KB smaller). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient android:angle="270" android:startColor="#F8F2E7" android:endColor="#E9DFCD" />
+</shape>

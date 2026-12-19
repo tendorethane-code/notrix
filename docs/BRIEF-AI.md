@@ -1,0 +1,378 @@
+# BRIEF FOR SPARRING AIs (GPT / Gemini): copy this whole file
+
+**Round 2** (NoTrix 0.2.2). Round 1 verdicts and everything found since are at the end: do not repeat points
+already decided there unless you have new evidence. Number from G28 (GPT) and M12 (Gemini).
+
+You are a sparring partner reviewing an Android app built by another AI (Claude) for one owner. The owner relays your
+answer by copy-paste and does not want to re-explain anything, so everything you need is below. You cannot see the
+repository; the code excerpts here are the real code (shortened only where marked `…`).
+
+Reply in **English** for the technical part, then a **short casual-Indonesian summary** (5–8 lines) for the owner.
+
+## Ground rules
+- Find real bugs, risks and improvements. Do not praise; do not restate the brief.
+- Label every claim **[verified]** (you checked a source or ran something; say which), **[reasoned]** (follows from
+  the code/brief) or **[guess]**. Do not label a guess as verified. If you cite Android/Chromium/PDF.js behaviour from
+  memory, it is [reasoned] or [guess], not [verified].
+- Number your points: GPT uses G1, G2, …; Gemini uses M1, M2, … Each point: problem → why (evidence) → concrete fix →
+  how to test it. Order by impact on the owner.
+- The owner decides. Advise, don't lecture.
+
+## The product: NoTrix, an ad-free PDF reader for Android
+The owner was fed up with ad-filled PDF apps that are slow to open. Goal: the best PDF *reader* on the phone: opens
+instantly from WhatsApp / file manager / browser downloads ("Open with" and "Share"), no ads, no account, **no internet
+permission at all**, comfortable UI in Indonesian. Paid-app features: shelf with "continue reading", annotations saved
+into the PDF, page grid, read-aloud (TTS), auto-scroll, search, outline, bookmarks, themes (light/sepia/night/AMOLED),
+two-page mode, in-app brightness, rotation lock, volume keys turn pages, password PDFs.
+
+Owner's phone: Android 15, mid-range (MediaTek), **Android System WebView 159.0.8154.107**. First real-phone data
+(0.2.2, read from the app's own settings screen): a 0.2 MB, 99-page PDF opened from another app in **0.42 s** from the
+tap to page 1 drawn, with NoTrix already running. Cold start, big files and saving are not measured on the phone yet;
+everything else is from CI emulators and old desktop Chrome builds.
+
+Version 0.2.2 (versionCode 4). Owner's rule now: no new release until the next version is finished and polished;
+the next round of work is a full original visual design (logo, icons, screens) plus your round-2 findings.
+
+## Architecture
+- **Kotlin shell** (`android/`, no AndroidX, minSdk 26, target 35, ~1050 lines): one Activity (`singleTask`) hosting a
+  WebView; `DocStore.kt` (recent documents, local copies), `FilesProvider.kt`.
+- **Web reader** (`web/`, ~2800 lines JS + CSS/HTML): PDF.js 6.5.438 (legacy build) `PDFViewer` components, plain ES
+  modules, no framework. Same code runs in a desktop browser for development (IndexedDB host instead of the shell).
+- The page is served from `https://appassets.androidplatform.net/` by `shouldInterceptRequest` (APK assets). Every
+  other host gets 403 ("offline by design"). Links inside PDFs open in the external browser.
+- Documents are served by the shell at `/doc/<id>` from a `content://` URI (or a local copy).
+- **Bridge**: exactly one `@JavascriptInterface` method, `BacaNative.rpc(json)`, answering only when the current page
+  is the app's own origin; native → page events through `evaluateJavascript("window.__bacaNative(...)")`.
+
+```kotlin
+inner class Bridge {
+    @JavascriptInterface
+    fun rpc(json: String?): String {
+        if (!trusted) return "null"          // trusted = (scheme https && host == appassets…) set in onPageStarted
+        val req = try { JSONObject(json ?: return "null") } catch (_: Exception) { return "null" }
+        return try { handle(req)?.toString() ?: "null" } catch (e: Exception) { … "null" }
+    }
+}
+// handle(): "ready", "recents", "pick", "remove", "share", "keepAwake", "immersive", "volumeKeys", "reading", "chrome",
+// "openUrl" (only http/https/mailto/tel), "exit", "brightness", "lockRotation", "ttsSpeak", "ttsStop", "canWrite",
+// "saveChunk", "saveCommit"
+```
+WebView settings: JS on, DOM storage on, `allowFileAccess=false`, `allowContentAccess=false`, no multiple windows,
+Safe Browsing off (nothing loaded from the web), DevTools only in debug builds.
+
+## Opening files ("Open with" / "Share")
+Manifest: VIEW for `content` + `application/pdf`, VIEW `content` + `application/x-pdf`, VIEW with BROWSABLE,
+SEND and SEND_MULTIPLE for both MIME types. `handleIntent` collects URIs from VIEW data, `EXTRA_STREAM`, the
+SEND_MULTIPLE list and `clipData` (content:// only since 0.2.2, distinct, max 20); all are registered on the shelf, the first
+opens. A URI with a temporary grant is copied into app storage in the background (600 MB per file and in total,
+newest kept, 40 entries max); a URI with a persistable grant is used in place. The app has **no storage permission**.
+
+Verified in the API 34 emulator: the package resolver lists NoTrix for VIEW, BROWSABLE, SEND, SEND_MULTIPLE PDF and
+not for images; VIEW and SEND open the file; MediaStore URI with a temporary grant opens and gets copied.
+Not verified: SEND_MULTIPLE end to end (`am` cannot send a URI list), real WhatsApp/Telegram/Gmail.
+Android does not let an app make itself the default; the user taps "Always".
+
+## Big files: loaded by parts
+Files larger than 16 MB (release; 100 KB in debug builds so CI exercises it) are loaded by parts so page 1 shows
+without reading the whole file.
+
+**Root cause found in 0.2.1**: up to 0.2.0 this used HTTP `Range` requests answered with 206 by
+`shouldInterceptRequest`, and every part after the first failed with "Failed to fetch". Chromium's
+`components/embedder_support/android/util/input_stream_reader.cc` (read from Chromium main, not from the WebView 113
+branch) applies the request's Range header itself to the InputStream the app returns: it takes the size from
+`available()`, rejects a range starting past it (`ERR_REQUEST_RANGE_NOT_SATISFIABLE`), `skip()`s `from` bytes and adds
+its own Content-Length (seen in DevTools as a doubled header "65536, 65536"). Since the app had already cut the
+part, the first part (from 0) worked and the next one (from 262144, stream of 42347 bytes) failed before any response.
+0.1.x therefore could fail to open big files; 0.2.0 fell back to reading the whole file.
+
+Fix: no Range header at all. PDF.js gets a `PDFDataRangeTransport`; parts are fetched as `/doc/<id>?from=X&to=Y`:
+
+```js
+// web/js/parts.js (complete, 0.2.2)
+// Loading a big PDF by parts from the Android shell.
+//
+// Why not plain HTTP Range requests: Android WebView applies a Range header itself to the stream an app returns
+// from shouldInterceptRequest (it skips `from` bytes and sets its own Content-Length; Chromium
+// components/embedder_support/android/util/input_stream_reader.cc). A part the shell had already cut out then
+// broke as soon as PDF.js asked for one past the first chunk ("Failed to fetch", seen on WebView 113). So the
+// reader asks for /doc/<id>?from=X&to=Y with no Range header and feeds PDF.js through PDFDataRangeTransport.
+
+export const CHUNK = 65536; // PDF.js default rangeChunkSize
+export const RETRY_MS = [0, 400, 1500]; // three tries per part: a busy phone can drop a request
+
+/**
+ * Fetches bytes [from, to) of `url`. Returns { bytes, total }; throws with .status on an HTTP error and with
+ * .changed when the file's length is not `expectTotal` (the file changed since the first part).
+ */
+export async function fetchPart(url, from, to, fetchFn = fetch, signal, expectTotal = 0) {
+  const r = await fetchFn(`${url}?from=${from}&to=${to - 1}`, { cache: "no-store", signal });
+  if (!r.ok) {
+    const e = new Error(`part ${from}-${to - 1}: HTTP ${r.status}`);
+    e.status = r.status;
+    throw e;
+  }
+  const total = Number(r.headers.get("X-Doc-Length"));
+  if (expectTotal && total !== expectTotal) {
+    const e = new Error(`file changed while reading (${expectTotal} -> ${total} bytes)`);
+    e.changed = true;
+    throw e;
+  }
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  const want = Math.min(to, total) - from;
+  if (!(total > 0) || bytes.length !== want) throw new Error(`part ${from}-${to - 1}: got ${bytes.length} of ${want} bytes (total ${total})`);
+  return { bytes, total };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Builds a PDFDataRangeTransport for `url`. The first chunk is fetched here (it also gives the file length).
+ * PDF.js has no way to hear about a failed part from a transport and would wait forever, so:
+ * - `onFail(error)` is called when a part still fails after RETRY_MS tries;
+ * - `t.retryFailed()` asks again for every part that failed (the page waiting for it then draws);
+ * - a part whose reported file length differs from the first one fails ("file changed"), it is never mixed in.
+ * `t.abort()` (called by PDF.js when the document is destroyed) cancels the requests still running.
+ */
+export async function partsTransport(pdfjsLib, url, onFail, fetchFn = fetch, retryMs = RETRY_MS) {
+  const first = await fetchPart(url, 0, CHUNK, fetchFn);
+  const t = new pdfjsLib.PDFDataRangeTransport(first.total, first.bytes);
+  let dead = false;
+  const running = new Set(); // AbortControllers
+  const failed = new Map(); // begin -> end
+  t.abort = () => {
+    dead = true;
+    for (const c of running) c.abort();
+    running.clear();
+  };
+  const get = async (begin, end) => {
+    let last;
+    for (const wait of retryMs) {
+      if (wait) await sleep(wait);
+      if (dead) return null;
+      const c = new AbortController();
+      running.add(c);
+      try {
+        return (await fetchPart(url, begin, end, fetchFn, c.signal, first.total)).bytes;
+      } catch (e) {
+        if (dead) return null;
+        last = e;
+        if (e.changed) break; // retrying cannot help
+      } finally {
+        running.delete(c);
+      }
+    }
+    throw last;
+  };
+  t.requestDataRange = (begin, end) => {
+    failed.delete(begin);
+    get(begin, end).then(
+      (bytes) => bytes && !dead && t.onDataRange(begin, bytes),
+      (e) => {
+        if (dead) return;
+        failed.set(begin, end);
+        onFail(e);
+      }
+    );
+  };
+  t.retryFailed = () => {
+    const list = [...failed];
+    for (const [begin, end] of list) t.requestDataRange(begin, end);
+    return list.length;
+  };
+  return t;
+}
+```
+
+```js
+// web/js/main.js, inside openDocInner (0.2.2, shortened where marked)
+  let partial = host.kind === "android" && doc.size > (boot.rangeFrom || 16e6) && !!src.url;
+  const load = async (byParts) => {
+    let partFailed = null;
+    let opened = false;
+    const failed = new Promise((_, reject) => (partFailed = reject));
+    const onPartFail = (e) => {
+      console.warn("BACA part failed", e?.message);
+      if (!opened) return partFailed(e);
+      // After the document opened, PDF.js just waits for the missing part (the page stays blank): say so and
+      // offer to ask again. A file that changed while reading has to be opened again instead.
+      if (my !== R.opening) return;
+      if (e?.changed) toast("File ini berubah waktu dibaca. Buka lagi dari asalnya.", 6000);
+      else toast("Sebagian halaman gagal dibaca.", 8000, { label: "Coba lagi", run: () => range?.retryFailed() });
+    };
+    const range = byParts ? await partsTransport(lib.pdfjsLib, src.url, onPartFail) : null;
+    if (my !== R.opening) throw new Error("superseded");
+    const task = lib.pdfjsLib.getDocument({
+      ...(range ? { range } : src),
+      // By parts: 64 KB chunks fetched by parts.js. Otherwise one stream of the whole file, no ranges.
+      ...(byParts ? { disableStream: true, disableAutoFetch: true } : { disableRange: host.kind === "android" }),
+      cMapUrl: …, standardFontDataUrl: …, wasmUrl: …, iccUrl: …, enableXfa: true,
+    });
+    R.task = task;
+    /* onProgress, onPassword … */
+    failed.catch(() => {});
+    return Promise.race([task.promise, failed]).then((pdf) => ((opened = true), pdf));
+  };
+  const missing = (e) => e?.name === "MissingPDFException" || e?.status === 404 || /404|Missing/i.test(e?.message || "");
+
+  let pdf;
+  try {
+    pdf = await load(partial);
+  } catch (e) {
+    if (my !== R.opening) return;
+    console.warn("BACA open failed", e?.name, e?.message);
+    if (e?.name === "PasswordException") return; // cancelled by the user
+    // Loading by parts failed: read the whole file instead. Slower for big files, but the file opens.
+    if (partial && !missing(e) && e?.name !== "InvalidPDFException") {
+      console.warn("BACA range loading failed, reading the whole file");
+      const old = R.task;
+      R.task = null;
+      await old?.destroy().catch(() => {}); // PDF.js: let the old worker go before starting another
+      if (my !== R.opening) return;
+      partial = false;
+      try {
+        pdf = await load(false);
+      } catch (e2) {
+        if (my !== R.opening) return;
+        console.warn("BACA open failed again", e2?.name, e2?.message);
+        if (e2?.name === "PasswordException") return;
+        return failOpen(missing(e2) ? "File ini udah nggak ada atau izinnya habis. Buka lagi dari WhatsApp / File Manager." : "File ini bukan PDF atau rusak.");
+      }
+    } else {
+      return failOpen(
+        missing(e)
+          ? "File ini udah nggak ada atau izinnya habis. Buka lagi dari WhatsApp / File Manager."
+          : "File ini bukan PDF atau rusak."
+      );
+    }
+  }
+```
+
+```kotlin
+// MainActivity.serveDoc (shortened); request: /doc/<id>[?from=X&to=Y]
+val afd = contentResolver.openAssetFileDescriptor(Uri.parse(e.uri), "r")       // 404 if it fails
+val length = if (afd.length >= 0) afd.length else afd.parcelFileDescriptor.statSize - afd.startOffset
+val ch = FileInputStream(afd.fileDescriptor).channel
+val seekable = length > 0 && try { ch.position(afd.startOffset); true } catch (_: Exception) { false }
+val base = mutableMapOf("Content-Type" to "application/pdf", "Cache-Control" to "no-store")
+if (length > 0) base["X-Doc-Length"] = length.toString()
+if (fromParam != null) {
+    // invalid / not seekable → 416; else position the channel and serve exactly n bytes with status 200
+    ch.position(afd.startOffset + from)
+    base["Content-Length"] = n.toString()
+    return WebResourceResponse("application/pdf", null, 200, "OK", base, Limited(Channels.newInputStream(ch), n) { afd.close() })
+}
+// whole file: 200, Limited(…, length) if seekable, else afd.createInputStream()
+// Limited.available() = min(limit, Int.MAX_VALUE)   (WebView uses available() as Content-Length)
+```
+
+Evidence: unit tests (exact bytes, short answer refused, 404 carries status, three tries, failure reported,
+retryFailed, changed length fails without retries, abort cancels the running fetch); Playwright e2e emulating the
+shell (no Range header, whole file never read, page 300 of 400 arrives by parts, "Coba lagi" draws a page whose part
+failed after opening, whole-file fallback when parts fail while opening); real Chrome 113/124; API 34/35 emulators:
+400-page file opens by parts, no Range header reaches the shell. Not measured: speed on the phone for big files,
+files of hundreds of MB, providers with unknown length.
+
+## Saving annotations (0.2.2)
+PDF.js annotation editor (highlight, ink, free text). Save = `pdf.saveDocument()` → bytes sent to the shell as base64
+chunks of 768 KB, each with an index (`saveChunk`; a skipped, repeated or reordered chunk is refused; appended to
+`files/saving/save-<token>.pdf`, max 700 MB), then `saveCommit` with the total byte count (must match) and a `%PDF-`
+header check.
+- Mode "over", NoTrix's own copy: written to `<id>.new`, fsynced, renamed over the copy.
+- Mode "over", a file picked with a persistable write grant: its old content is first copied to
+  `files/overwrite/<id>.bak`, a `<id>.writing` mark is written, then `openOutputStream(uri, "wt")` + copy + flush +
+  fsync when the stream is a FileOutputStream. On failure the backup is written back at once; if NoTrix dies
+  mid-write, the next start writes the backup back (mark present) or deletes it (mark absent).
+- Mode "copy": a record `files/saving/pending.json` {token, file, name} is written BEFORE `ACTION_CREATE_DOCUMENT`. The
+  result handler reads the record when the Activity's fields are empty (new process), writes the file, registers it,
+  opens it and shows a toast; on any failure it deletes the empty document the picker created.
+- Leftover save files older than 24 h are deleted at start.
+Verified in the API 34 and 35 emulators: overwrite of a local copy (bytes checked), refused chunks/totals, and
+save-as-copy with NoTrix killed by the system (`am kill`) while the picker was open: the new process found the record
+and the saved file had all 31,750 bytes. Not tested: the overwrite journal after a kill mid-write; save memory peak.
+
+## Other known limits (already documented to the owner)
+- PDF.js in a WebView: slower than native MuPDF/pdfium for huge scans/maps. Needs Android System WebView ≥ 110
+  (a too-old WebView shows "update WebView"). PDF.js 6 needs CSS round() (Chrome 125) and relaxed CSS nesting
+  (Chrome 120): the stylesheet is lowered with Lightning CSS at vendor time and round(down, X, …) is rewritten to
+  calc(X) at runtime only where round() is missing (pixel snapping is lost there).
+- Content-Security-Policy meta: script-src 'self' + the hash of one inline script + 'wasm-unsafe-eval'; style-src
+  'self' 'unsafe-inline'; object/frame none. No PDF.js scripting manager. XFA rendering on.
+- No reflow, no OCR, no form filling/signing, no text editing, no sync, no iOS build.
+
+## Tests and CI
+- 60 local tests: unit (logic, parts transport incl. retries/abort/changed file, CSP hash), Playwright e2e in mobile
+  Chromium (open, zoom, search, themes, annotations, page grid, TTS fallback, Android-shell emulation: parts, retry
+  toast, changed file, tap-to-page-1 timing), and compat tests in real Chrome 113 and 124 (page size, A4 proportions,
+  canvas coverage, scroll, loading by parts). A compatibility check parses the bundle with Node 20 (V8 11.3).
+- CI emulator smoke on API 30 (WebView 83: "update WebView" message only), API 34 (WebView 113) and API 35
+  (WebView 124), software GPU. 39 checks on 34/35: resolver (VIEW/BROWSABLE/SEND/SEND_MULTIPLE listed, images and
+  file:// not), open, render, page geometry measured in the WebView, volume keys, Back returns to the caller, big
+  file by parts with no Range header, recents after restart, password PDF, MediaStore grant + copy, native
+  save/TTS/brightness via DevTools, refused save chunks, Share (SEND), file:// refused, S1 save-as-copy with process
+  kill, renderer crash (DevTools Page.crash) with the same process surviving.
+- Emulator noise identified from ApplicationExitInfo/window dumps, not NoTrix: Play services dying takes the app with
+  it ("DEPENDENCY DIED ... FontsProvider"); the launcher's ANR dialog stealing key focus. The smoke names these.
+
+## What we want from you (round 2)
+1. Review the 0.2.2 code above: the parts transport (retries, abort, retryFailed, the opened/failed race in load()),
+   the pending-save record and the overwrite journal. Find what can still lose or corrupt a user's file.
+2. The round() → calc() fallback: any visible cost (blurry text layer, misaligned highlights) on WebView 110–124, and a
+   better way if there is one.
+3. Speed: 0.42 s warm open measured on the phone. What should the next measurements be (cold start, 50+ MB scans),
+   and which changes are most likely to cut time to page 1 in this architecture (WebView + PDF.js)?
+4. The next version gets an original visual design (logo, app icon, in-app icons, screens). For a PDF *reader* used
+   daily on a phone, what should the design get right first (reading comfort, one-handed use, night use)? Concrete,
+   testable criteria, not taste.
+5. Anything in rounds 1/0.2.2 decisions below you think is wrong, with evidence.
+
+## Round 1 verdicts (Claude, checked against the code; shipped in 0.2.2)
+Accepted and done:
+- G1/M1 part failing after open: 3 tries (0/400/1500 ms), then a toast "Sebagian halaman gagal dibaca" with
+  "Coba lagi" (`t.retryFailed()` re-requests the failed parts; PDF.js then draws the waiting page). Tested in e2e.
+- G3/M8a real cancellation: one AbortController per request, `abort()` cancels them, no retry after abort. PDF.js 6.5
+  calls `pdfDataRangeTransport.abort()` from `cancelAllRequests` [verified in the bundled source].
+- G6 fallback awaits `oldTask.destroy()` before loading the whole file.
+- G7 a part whose `X-Doc-Length` differs from the first one fails at once ("file changed"), never mixed in. The
+  first version of this check was shadowed by the length check; an e2e test caught it.
+- G8/M3 (S1) pending save record on disk before the picker; a recreated Activity finishes the write, opens the
+  saved copy and toasts; a failed write deletes the empty document the picker created. Emulator test uses
+  don't-keep-activities.
+- G9/M5 (S2) external overwrite: old content backed up first, written back on failure, and a `.writing` mark makes the
+  next start undo an overwrite that was cut off. Local copies: written, fsynced, renamed.
+- G12 save chunks carry an index (skipped/repeated/reordered refused) and commit checks the byte count. No SHA-256:
+  the bridge is in-process JNI, bytes are not corrupted in transit; order and count are what can go wrong.
+- G10/M10 (S3) the overwrite button says "Simpan di salinan NoTrix" + "file asli di WhatsApp nggak berubah".
+- G14 CSP meta: script-src self + hash of the one inline script + 'wasm-unsafe-eval'; object/frame none. Mutation-
+  tested (a wrong hash fails the e2e suite). GHSA-hq66-cqwq-w95j / CVE-2026-16633 [verified on GitHub]: affects
+  >= 5.6.83 < 6.2.108 with enableScripting; NoTrix is on 6.5.438 and sets up no scripting manager.
+- G15 per-file copy cap (600 MB) for incoming streams; M4 `file://` removed from the filters and refused in code.
+- G5/M8c unknown-length descriptors: length = statSize - startOffset.
+- G17 tap-to-first-page time recorded (process start for cold starts) and shown in the app's settings.
+- G21/G23/M2 Android 15 emulator (API 35) added to CI.
+- G22 renderer crash test (DevTools `Page.crash`); the dead WebView is now removed and destroyed before recreate().
+Rejected or already done, with the reason:
+- M8b "superseded falls into the whole-file fallback": the catch returns first when `my !== R.opening` [verified].
+- M8d `Limited.available()` returns the remaining count (`limit` is decremented on read) [verified].
+- M9 `trusted` not volatile: it is `@Volatile` [verified]. M10 volume keys vs TTS: volume keys are released while
+  TTS speaks (`onSpeaking`) [verified]. G20 scrubber: exists (drag handle with page bubble). G18 position restore:
+  exists (per PDF fingerprint: page, offset, zoom). G25 `onNewIntent`: handled. G26: the APK has no native libs.
+  G27: release signed with a fixed key in the repo. M2 insets: system bars + display cutout already applied;
+  predictive back is only enforced for targetSdk 36 [reasoned, not checked on the phone].
+- G13 `addWebMessageListener` needs AndroidX (the shell has none). Risk judged low: the page loads only the app's
+  own files, no iframes, other hosts get 403; CSP adds `frame-src 'none'`.
+- G16 Safe Browsing: nothing is ever loaded from the web inside the WebView; links open in the browser.
+- M7 smaller save chunks: no gain shown; S4 (save memory) to be measured on the phone first.
+- M6 per-part `openAssetFileDescriptor`: measure on the phone before caching descriptors.
+Deferred: G19 offline OCR (large: model + language data), XFA off (kept on so XFA-only forms still show).
+
+Found by Claude after round 1 while adding the Android 15 emulator (not raised by either reviewer):
+- On WebView 124 every page was 0 px tall: PDF.js 6 sets page/layer sizes inline as `round(down, <size>,
+  var(--scale-round-x))`; CSS round() arrived in Chrome 125, and a declaration with var() is only rejected at
+  computed-value time, so the height fell back to auto = 0. On WebView 113 the page showed 2.6x too big and cropped:
+  `pdf_viewer.css` has 369 nested rules and Chrome < 120 drops the relaxed ones (canvas lost position:absolute).
+  Reproduced locally with Chrome for Testing 113/124. Fixed: Lightning CSS lowers the stylesheet to Chrome 110 at
+  vendor time; round() is rewritten to calc() at runtime only where unsupported. Both fixes mutation-tested against
+  new compat tests that run in real Chrome 113 and 124. The emulator smoke had passed because it only checked that
+  the screen was not blank; it now checks page width, A4 proportions, canvas coverage and scroll extent.
+- The random app deaths in CI were Android's "DEPENDENCY DIED: depends on provider com.google.android.gms/.fonts.
+  provider.FontsProvider in dying proc" (ApplicationExitInfo): the emulator's Play services died.

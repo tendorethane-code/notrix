@@ -1,0 +1,168 @@
+name: NoTrix (Android)
+
+on:
+  push:
+    paths-ignore:
+      - "**/*.md"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish notrix-latest after the tests pass"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: notrix-android-${{ github.ref }}
+  cancel-in-progress: true
+
+# Public repo: Actions minutes are free, so the emulators run on every push. Publishing stays deliberate
+# (owner's rule: no release until the version is finished): a [release] commit or a manual run with release = true.
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: PDF.js + web tests (Playwright, mobile Chromium + Chrome 113/124)
+        run: |
+          npm ci
+          npm run vendor
+          npm i --no-save playwright@1 >/dev/null
+          npx playwright install --with-deps chromium >/dev/null
+          # Real Chrome 113 and 124 = the WebViews of the Android 14 / 15 emulator images (test/compat.test.mjs).
+          eval "$(bash scripts/old-chromes.sh "$RUNNER_TEMP/old-chromes")"
+          npm test
+      # Node 20 runs V8 11.3, the engine of Android System WebView 113 (the Android 14 emulator image):
+      # catches JS APIs that PDF.js uses without polyfilling (see web/js/polyfills.js).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: PDF.js on an old JS engine (V8 11.3)
+        run: node scripts/compat-check.mjs
+
+  # Separate job: the emulator needs the disk space that Playwright's browser would take.
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # API 34 uses software rendering inside Android (guest): with the host-emulated GPU
+        # (swiftshader_indirect) the API 34 emulator died 4 of 4 runs with 0.2.0, the guest one ran to the end
+        # in the same run (50357999207). Real phones use their own GPU, so this only concerns CI.
+        include:
+          - { api: 30, gpu: swiftshader_indirect }
+          - { api: 34, gpu: guest }
+          # Android 15 = the owner's phone; targetSdk 35 behaviour (edge-to-edge) only applies there.
+          - { api: 35, gpu: guest }
+    steps:
+      - name: Free disk space (the emulator's userdata image needs ~7.4 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost "$AGENT_TOOLSDIRECTORY/CodeQL" || true
+          df -h / | tail -1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: APK (runner already has the Android SDK)
+        run: |
+          npm ci && npm run vendor
+          cd android && echo "sdk.dir=$ANDROID_HOME" > local.properties && ./gradlew --no-daemon -q assembleDebug
+      - name: ImageMagick (screenshot check)
+        run: sudo apt-get install -y -qq imagemagick >/dev/null
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # The emulator action installs these itself, without retrying; a corrupt download of platform 30
+      # ("Error reading Zip content") failed run 50361276567 before the emulator started.
+      - name: SDK packages for the emulator (retried)
+        run: |
+          for i in 1 2 3; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'build-tools;37.0.0' platform-tools emulator "platforms;android-${{ matrix.api }}" \
+              "system-images;android-${{ matrix.api }};google_apis;x86_64" >/dev/null && exit 0
+            echo "sdkmanager attempt $i failed"; sleep 15
+          done
+          exit 1
+      - name: Smoke test on emulator (API ${{ matrix.api }}, gpu ${{ matrix.gpu }})
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -no-snapshot
+          script: bash ci/emulator-smoke.sh android/app/build/outputs/apk/debug/app-debug.apk test/fixtures
+
+  # The release key is not in the repo: it comes from the secrets NOTRIX_KEYSTORE_B64 + NOTRIX_KEYSTORE_PASSWORD,
+  # and the APK is refused unless it carries the certificate installed phones already have (same key as notrix-latest).
+  release:
+    needs: [web, emulator]
+    if: contains(github.event.head_commit.message, '[release]') || (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Release key from secrets
+        env:
+          KS_B64: ${{ secrets.NOTRIX_KEYSTORE_B64 }}
+          KS_PW: ${{ secrets.NOTRIX_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PW" ]; then
+            echo "::error::Secrets NOTRIX_KEYSTORE_B64 / NOTRIX_KEYSTORE_PASSWORD missing: no release without the real key"; exit 1
+          fi
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/notrix.keystore"
+          echo "NOTRIX_KEYSTORE=$RUNNER_TEMP/notrix.keystore" >> "$GITHUB_ENV"
+      - name: Build APK
+        env:
+          NOTRIX_KEYSTORE_PASSWORD: ${{ secrets.NOTRIX_KEYSTORE_PASSWORD }}
+        run: |
+          npm ci && npm run vendor
+          cd android && echo "sdk.dir=$ANDROID_HOME" > local.properties && ./gradlew --no-daemon -q assembleRelease
+          v=$(sed -n 's/^val appVersion = "\(.*\)"/\1/p' app/build.gradle.kts)
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/NoTrix-$v.apk"
+          rm -f "$NOTRIX_KEYSTORE"
+      - name: Signed with the installed app's key?
+        run: |
+          bt="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          got=$("$bt/apksigner" verify --print-certs "NoTrix-${APP_VERSION}.apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          want=f97254c97a75954640812fdb7cd2be4b16fcaf52918237e7fb784bcabb0e24f4
+          echo "certificate SHA-256: $got"
+          [ "$got" = "$want" ] || { echo "::error::wrong signing certificate"; exit 1; }
+      - name: Publish notrix-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="NoTrix-${APP_VERSION}.apk"
+          git tag -f notrix-latest "$GITHUB_SHA"
+          git push -f origin refs/tags/notrix-latest
+          notes="Build otomatis dari commit ${GITHUB_SHA::7} (branch ${GITHUB_REF_NAME}). Lulus tes web (Chromium mode HP) + tes emulator Android 11, 14 dan 15.
+
+          Cara pasang: buka halaman ini di HP, download **${APK}**, buka filenya, izinkan pasang dari sumber ini kalau ditanya. Setelah itu buka PDF dari WhatsApp / File Manager, pilih **NoTrix**, lalu **Selalu**."
+          if gh release view notrix-latest >/dev/null 2>&1; then
+            gh release edit notrix-latest --title "NoTrix ${APP_VERSION} (Android)" --notes "$notes" --prerelease
+            for a in $(gh release view notrix-latest --json assets --jq '.assets[].name'); do gh release delete-asset notrix-latest "$a" -y; done
+            gh release upload notrix-latest "$APK" --clobber
+          else
+            gh release create notrix-latest "$APK" --title "NoTrix ${APP_VERSION} (Android)" --notes "$notes" --prerelease
+          fi

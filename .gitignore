@@ -1,0 +1,11 @@
+node_modules/
+web/vendor/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+ci-out/
+.kotlin/
+android/.kotlin/
+*.keystore
+*.jks
