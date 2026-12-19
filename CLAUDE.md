@@ -5,6 +5,7 @@ Lectrix = Latin "reader"). Package `com.baca.app`, the JS bridge (`BacaNative`) 
 name "Baca"; only user-visible text says NoTrix. Moved here from the owner's private monorepo on 2026-12-19 (public
 repo = free Actions minutes); the history before that stays there. **Read `README.md` first** (features, honest
 limits, structure).
+**Continuing work: read `docs/SESI-LANJUTAN.md` first** (state, what the owner is waiting on, next steps).
 
 The owner writes in casual Indonesian; reply the same way. They want a sparring partner: challenge weak assumptions
 and say plainly what is verified and what is not.

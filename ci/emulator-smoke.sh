@@ -403,14 +403,24 @@ if [ -n "$PID" ] && adb forward tcp:9335 "localabstract:webview_devtools_remote_
   adb logcat -c
   echo "renderer crash: $(timeout 30 node "$HERE/cdp-crash.mjs" 9335 2>&1)"
   adb forward --remove tcp:9335 >/dev/null 2>&1
-  wait_log "renderer gone" 20 && pass "renderer crash noticed" || bad "renderer crash not noticed"
-  wait_log "BACA recents n=" 30 && pass "reader back after a renderer crash" || bad "reader did not come back after a renderer crash"
-  [ "$(adb shell pidof $PKG | tr -d '\r' | awk '{print $1}')" = "$PID" ] && pass "same process survived the renderer crash" || bad "app process changed or died after a renderer crash"
+  # Run 50479518915 (API 34): Play services died during this step and Android took NoTrix with it
+  # ("DEPENDENCY DIED ... FontsProvider"): emulator noise, so that case is a NOTE, any other death is a failure.
+  if wait_log "renderer gone" 20; then pass "renderer crash noticed"
+  elif ! adb shell pidof $PKG >/dev/null && gms_took_it; then echo "NOTE: renderer crash: untested in this run, Android killed NoTrix because Play services died ($(last_exit | sed 's/^ *//'))"; RC_GMS=1
+  else bad "renderer crash not noticed"; fi
+  if [ -z "$RC_GMS" ]; then
+    wait_log "BACA recents n=" 30 && pass "reader back after a renderer crash" || bad "reader did not come back after a renderer crash"
+    if [ "$(adb shell pidof $PKG | tr -d '\r' | awk '{print $1}')" = "$PID" ]; then pass "same process survived the renderer crash"
+    elif gms_took_it; then echo "NOTE: renderer crash: process gone because Play services died ($(last_exit | sed 's/^ *//'))"; RC_GMS=1
+    else bad "app process changed or died after a renderer crash"; fi
+  fi
 else
   bad "DevTools socket not found for the renderer test"
 fi
 
-adb shell pidof $PKG >/dev/null && pass "app alive at the end" || { bad "app died"; adb logcat -d -b crash | tail -40; }
+if adb shell pidof $PKG >/dev/null; then pass "app alive at the end"
+elif [ -n "$RC_GMS" ] && gms_took_it; then echo "NOTE: app not running at the end: Play services died (see above)"
+else bad "app died"; adb logcat -d -b crash | tail -40; fi
 # Every death of the app process in this run with Android's own reason (force-stops from this script included;
 # look for CRASH, CRASH_NATIVE, LOW_MEMORY, SIGNALED, ANR). Runs 50428900489 and 50430131276 lost the process
 # once each, at different steps, without a reason in logcat.
