@@ -706,7 +706,7 @@ test("two pages side by side, and page dimming in the browser", { skip }, async 
 
 // Android shell emulated in the page: /doc/<id> served like MainActivity.serveDoc (parts via ?from=&to=).
 // `ctl.fail(from)` decides per part whether to drop it; `ctl.total` overrides the reported file length.
-async function androidWithDoc(failFromPart = 0, { size } = {}) {
+async function androidWithDoc(failFromPart = 0, { size, fontScale } = {}) {
   const pdf = await (await import("node:fs/promises")).readFile(fx("tebal.pdf"));
   const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true });
   const served = [];
@@ -733,15 +733,15 @@ async function androidWithDoc(failFromPart = 0, { size } = {}) {
     if (/Content Security Policy|Refused to/.test(m.text())) errors.push(m.text());
   });
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.addInitScript((size) => {
+  await page.addInitScript(([size, fontScale]) => {
     const doc = { id: "tebal", name: "tebal.pdf", size, opened: Date.now(), external: true };
     window.BacaNative = { rpc(j) {
       const q = JSON.parse(j);
-      if (q.m === "ready") return JSON.stringify({ insets: { top: 0, bottom: 0 }, systemDark: false, rangeFrom: 100000, webview: "113.0", version: "t", pending: { ...doc, tapAt: Date.now() - 300, cold: true } });
+      if (q.m === "ready") return JSON.stringify({ insets: { top: 0, bottom: 0 }, systemDark: false, rangeFrom: 100000, webview: "113.0", version: "t", ...(fontScale ? { fontScale } : {}), pending: { ...doc, tapAt: Date.now() - 300, cold: true } });
       if (q.m === "recents") return JSON.stringify({ list: [doc] });
       return null;
     } };
-  }, size ?? pdf.length);
+  }, [size ?? pdf.length, fontScale]);
   await page.goto(base);
   return { ctx, page, logs, served, ctl, errors };
 }
@@ -822,5 +822,81 @@ test("android: a file whose size the provider did not give is still read by part
   await page.waitForFunction(() => window.__baca?.pdf?.numPages === 400, null, { timeout: 20000 });
   assert.ok(logs.some((l) => /open ok pages=400 host=android partial/.test(l)), logs.join("\n"));
   assert.ok(!served.includes("full"), String(served));
+  await ctx.close();
+});
+
+test("phone font size (Android fontScale) scales NoTrix's own text, never the PDF's text layer", { skip }, async () => {
+  const measure = async (fontScale) => {
+    const { ctx, page, errors } = await androidWithDoc(0, { fontScale });
+    await page.waitForFunction(() => document.querySelector(".page[data-page-number='1'] .textLayer span"));
+    const r = await page.evaluate(() => ({
+      fs: getComputedStyle(document.documentElement).getPropertyValue("--fs").trim(),
+      large: document.documentElement.classList.contains("fs-large"),
+      title: parseFloat(getComputedStyle(document.querySelector(".doc-title")).fontSize),
+      pdf: getComputedStyle(document.querySelector(".page[data-page-number='1'] .textLayer span")).fontSize,
+    }));
+    assert.deepEqual(errors, []);
+    await ctx.close();
+    return r;
+  };
+  const one = await measure(undefined), big = await measure(1.3), huge = await measure(3);
+  assert.equal(one.fs, "1"); assert.equal(one.large, false);
+  assert.equal(big.fs, "1.3"); assert.equal(big.large, true);
+  assert.ok(Math.abs(big.title - one.title * 1.3) < 0.6, `UI title ${one.title} -> ${big.title}`);
+  assert.equal(big.pdf, one.pdf, "PDF text layer must not change with the phone font size");
+  assert.equal(huge.fs, "1.6", "capped so the bars still fit");
+});
+
+// Round-2 review M18: every control can be hit across 48x48 CSS px, and text meets WCAG AA contrast in all themes.
+const uiAudit = (page) => page.evaluate(() => {
+  const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth && !e.closest("[hidden]"); };
+  const op = (e) => { for (let n = e; n; n = n.parentElement) if (+getComputedStyle(n).opacity < 0.05 || getComputedStyle(n).visibility === "hidden") return false; return true; };
+  const name = (e) => (e.id ? "#" + e.id : e.tagName.toLowerCase() + "." + String(e.className).split(" ")[0]) + " " + (e.getAttribute("aria-label") || e.textContent.trim().slice(0, 16));
+  const small = [], low = [];
+  for (const e of document.querySelectorAll("button, a[href], input, select, [role=tab]")) {
+    if (!vis(e) || !op(e) || e.closest(".pdfViewer")) continue;
+    const r = e.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, owner = e.closest("label") || e;
+    const hit = (x, y) => { const h = document.elementFromPoint(x, y); return h && (owner === h || owner.contains(h)); };
+    if (!hit(Math.min(Math.max(cx, 0), innerWidth - 1), Math.min(Math.max(cy, 0), innerHeight - 1))) continue; // under a sheet
+    const miss = [[23, 0], [-23, 0], [0, 23], [0, -23]].filter(([dx, dy]) => { const x = cx + dx, y = cy + dy;
+      return x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && !hit(x, y); });
+    if (miss.length) small.push(`${name(e)} ${Math.round(r.width)}x${Math.round(r.height)}`);
+  }
+  const lum = (c) => { const m = c.match(/[\d.]+/g).map(Number); const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return [0.2126 * f(m[0]) + 0.7152 * f(m[1]) + 0.0722 * f(m[2]), m[3] ?? 1]; };
+  const bgOf = (e) => { for (let n = e; n; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; const a = (c.match(/[\d.]+/g) || []).map(Number);
+    if (a.length && (a[3] ?? 1) > 0.85) return c; } return getComputedStyle(document.body).backgroundColor; };
+  for (const e of document.querySelectorAll("body *")) {
+    if (!vis(e) || !op(e) || e.closest(".pdfViewer, svg, .cover, .hero-cover")) continue;
+    if (![...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+    const cs = getComputedStyle(e); const [lf, af] = lum(cs.color); if (af < 0.95) continue;
+    const [lb] = lum(bgOf(e)); const ratio = (Math.max(lf, lb) + 0.05) / (Math.min(lf, lb) + 0.05);
+    const size = parseFloat(cs.fontSize), need = size >= 24 || (+cs.fontWeight >= 600 && size >= 18.66) ? 3 : 4.5;
+    if (ratio < need - 0.005) low.push(`${name(e)} ${ratio.toFixed(2)}`);
+  }
+  return { small, low };
+});
+
+test("tap targets >= 48 px and text contrast >= WCAG AA on the shelf, reader and edit bar, in all four themes", { skip }, async () => {
+  const { ctx, page, errors } = await phone(360, 760);
+  await openFile(page, "kunci.pdf"); await page.waitForSelector("#pwDlg[open]"); await page.click("#pwDlg [data-cancel]");
+  await openBook(page);
+  await page.click("#backBtn"); await page.waitForSelector("#recentList .recent");
+  const problems = [];
+  const check = async (where) => {
+    for (const th of ["terang", "sepia", "malam", "hitam"]) {
+      await page.evaluate((th) => (document.documentElement.dataset.theme = th), th);
+      const r = await uiAudit(page);
+      if (th === "terang") problems.push(...r.small.map((x) => `${where}: small ${x}`));
+      problems.push(...r.low.map((x) => `${where} ${th}: contrast ${x}`));
+    }
+  };
+  await check("shelf");
+  await page.click("#recentList .recent-main"); await page.waitForSelector(".page[data-page-number='1'] canvas");
+  await check("reader");
+  await page.evaluate(() => document.getElementById("editBtn").click()); await page.waitForSelector("#editBar:not([hidden])");
+  await check("edit");
+  assert.deepEqual(problems, []);
+  assert.deepEqual(errors, []);
   await ctx.close();
 });

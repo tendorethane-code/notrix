@@ -130,7 +130,7 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (jsReady) send(JSONObject().put("type", "system").put("dark", systemDark()))
+        if (jsReady) send(JSONObject().put("type", "system").put("dark", systemDark()).put("fontScale", newConfig.fontScale.toDouble()))
     }
 
     override fun onDestroy() {
@@ -253,6 +253,9 @@ class MainActivity : Activity() {
                 val out = JSONObject()
                     .put("insets", JSONObject().put("top", insetTop).put("bottom", insetBottom))
                     .put("systemDark", systemDark())
+                    // Android Settings > font size. textZoom stays 100 (it would also scale the PDF text layer and
+                    // misplace selection), so the page scales its own UI text with this (M18, round 2).
+                    .put("fontScale", resources.configuration.fontScale.toDouble())
                     // Files above this size load by parts. Debug builds use a tiny value so CI exercises it.
                     .put("rangeFrom", if (BuildConfig.DEBUG) 100_000 else 16_000_000)
                     .put("webview", if (Build.VERSION.SDK_INT >= 26) WebView.getCurrentWebViewPackage()?.versionName ?: "" else "")

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  sanitizeSettings, DEFAULT_SETTINGS, effectiveTheme, keepsPageColors, parsePageInput, percent, humanSize, timeAgo,
+  sanitizeSettings, DEFAULT_SETTINGS, effectiveTheme, keepsPageColors, uiFontScale, parsePageInput, percent, humanSize, timeAgo,
   displayName, upsertRecent, toggleBookmark, fileId, doubleTapTarget, flattenOutline, pageAtFraction, clampPage, lowerCssRound,
   docStatus, libraryView, speechChunks, annotatedName,
 } from "../web/js/logic.js";
@@ -182,4 +182,13 @@ test("lowerCssRound: PDF.js page sizes become calc() for WebViews without round(
     "width: calc(var(--total-scale-factor) * 595.2756px); height: calc(var(--total-scale-factor) * 841.8898px); --scale-round-x: 3px;"
   );
   assert.equal(lowerCssRound("width: 10px;"), "width: 10px;");
+});
+
+test("uiFontScale: phone font scale for the UI, clamped, junk -> 1", () => {
+  assert.equal(uiFontScale(1.3), 1.3);
+  assert.equal(uiFontScale(0.5), 0.85);
+  assert.equal(uiFontScale(2), 1.6);
+  assert.equal(uiFontScale("abc"), 1);
+  assert.equal(uiFontScale(undefined), 1);
+  assert.equal(uiFontScale(1.149999), 1.15);
 });

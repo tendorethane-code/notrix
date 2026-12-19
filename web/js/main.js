@@ -3,7 +3,7 @@
 // autoscroll.js (Gulir otomatis). Shared UI helpers: ui.js. Pure logic: logic.js.
 import "./polyfills.js";
 import {
-  sanitizeSettings, effectiveTheme, isDarkTheme, keepsPageColors, parsePageInput, percent, humanSize,
+  sanitizeSettings, effectiveTheme, isDarkTheme, keepsPageColors, uiFontScale, parsePageInput, percent, humanSize,
   displayName, toggleBookmark, doubleTapTarget, flattenOutline, clampPage, lowerCssRound,
 } from "./logic.js";
 import { createHost } from "./host.js";
@@ -28,7 +28,11 @@ document.body.classList.toggle("is-android", host.kind === "android");
 function onHostEvent(ev) {
   if (!ev || typeof ev !== "object") return;
   if (ev.type === "open" && ev.doc?.id) openDoc(ev.doc);
-  else if (ev.type === "system") ((systemDark = !!ev.dark), settings.theme === "auto" && applyTheme());
+  else if (ev.type === "system") {
+    systemDark = !!ev.dark;
+    if ("fontScale" in ev) setFontScale(ev.fontScale);
+    if (settings.theme === "auto") applyTheme();
+  }
   else if (ev.type === "volume") volumeStep(ev.dir > 0 ? 1 : -1);
   else if (ev.type === "insets") setInsets(ev);
   else if (ev.type === "resume" && !R.pdf) library.render();
@@ -941,6 +945,11 @@ $("tocBtn").addEventListener("click", () => {
 // ---------- view sheet (theme, brightness, mode, zoom, options) ----------
 const mql = matchMedia("(prefers-color-scheme: dark)");
 let systemDark = mql.matches; // the Android shell overrides this with the phone's real setting
+function setFontScale(f) {
+  const fs = uiFontScale(f);
+  document.documentElement.style.setProperty("--fs", String(fs));
+  document.documentElement.classList.toggle("fs-large", fs >= 1.15);
+}
 function applyTheme() {
   const t = effectiveTheme(settings.theme, systemDark);
   html.dataset.theme = t;
@@ -1179,6 +1188,7 @@ function oldWebView() {
   return Number.isFinite(major) && major < MIN_WEBVIEW;
 }
 if (typeof boot.systemDark === "boolean") systemDark = boot.systemDark;
+if ("fontScale" in boot) setFontScale(boot.fontScale);
 if (boot.insets) setInsets(boot.insets);
 $("appVer").textContent = boot.version ? `v${boot.version}` : "";
 showOpenTime();

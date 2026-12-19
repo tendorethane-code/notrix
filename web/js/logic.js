@@ -109,6 +109,14 @@ export function keepsPageColors(theme, systemDark) {
   return theme === "auto" && !!systemDark;
 }
 
+// The phone's font scale for NoTrix's own UI text (PDF text is never scaled). Android offers about 0.85-2.0;
+// past 1.6 the bars no longer fit a phone, so it is capped there. Junk -> 1.
+export function uiFontScale(f) {
+  const n = Number(f);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  return Math.min(1.6, Math.max(0.85, Math.round(n * 100) / 100));
+}
+
 export function isDarkTheme(t) {
   return t === "malam" || t === "hitam";
 }
