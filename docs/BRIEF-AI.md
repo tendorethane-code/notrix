@@ -543,3 +543,57 @@ WebView < 125 (the owner's WebView 159 never uses it; compat tests in Chrome 113
 Open, needs the owner's phone: G36/M16 cold start and 50+ MB scans (the app already records tap-to-first-page,
 cold starts included); M18 font scale 1.3 and one-handed use; S4 memory while saving a big PDF.
 
+
+## Round 3 verdicts (Claude, checked against the code; in 0.3.0, not released yet)
+Labels: [verified] = checked in the code, a run, a test or official docs; [reasoned]; [guess].
+
+Fixed:
+- G41 (GPT) "Timpa" trusted a write that did not throw [verified in `DocStore.writeTo`]. Now `SafeIo.overwrite`: every
+  byte must go out, then the file is read back and compared by length and SHA-256 before the backup and mark go. A
+  mismatch is undone at once; if the undo fails too, the mark and backup stay and the next start undoes it. A
+  destination that cannot be read back fails the overwrite. Save-as-copy uses the same check (a new file has no old
+  content at stake, so there the byte count alone is accepted when it cannot be read back). 11 JVM tests with fake
+  providers (short write that returns normally, throw half-way, corrupted byte, failing close(), failing undo,
+  kill mid-write, unreadable, full phone); three deliberate breaks of `SafeIo` were each caught by them.
+- G43/G49/M22 unknown-size backup [verified]: the backup was sized from the new PDF. Now an unknown size caps the
+  backup at free space minus the reserve and refuses ("Ruang HP nggak cukup…") with the original untouched; a known
+  size caps it at that size. Reserve raised from 8 MB to max(16 MB, 5 %) (Gemini M22). `usableSpace` stays a hint,
+  which is why the copy itself is capped too.
+- G42 save-as-copy ignored a failed "writing" record [verified]. Now no record = no write: the PDF goes to the shelf
+  as a NoTrix copy (rename, needs no space) and the empty picked file is removed. A failed persistable grant is
+  logged; a restart mid-write then already falls back to the shelf (existing `finishCopy` path).
+- G40 secrets next to npm [verified]: the release job now builds without secrets (`npm ci --ignore-scripts`), and a
+  separate step decodes the key, signs with `apksigner` only and deletes it on exit (trap). Token read-only except in
+  the release job; `persist-credentials: false` on every checkout; the `signing` check runs on main only. Not done:
+  a protected Environment with approval and SHA-pinned actions (one-owner repo; the release job only uses
+  GitHub's own actions) [reasoned].
+- G45 cert check [verified]: now requires exactly one signer (an APK with two signers whose first matches passed
+  the old check; tested locally with a throwaway key), compares the certificate, and checks package, versionName and
+  versionCode with aapt2 against `build.gradle.kts`. Publishing order: upload, delete old APKs, edit notes, move the
+  tag last (via the API).
+- M21 (Gemini) `cancel-in-progress` could cancel a release mid-publish [verified]: off on main.
+- G39 version [verified]: 0.3.0 / versionCode 5.
+- G44 Back: GPT's premise is wrong for this app: the default of `enableOnBackInvokedCallback` flips only for
+  targetSdk 36 (Android 16) [verified, developer.android.com "Behavior changes: Apps targeting Android 16"]; NoTrix
+  targets 35. The explicit opt-out is in the manifest anyway (no change today, keeps `onBackPressed` after a move to
+  36). New smoke step 13: a real edge swipe with gesture navigation must reach `onBackPressed` and leave the app.
+- G46/M25 font scale: GPT was right that fixed bar heights clip [verified with screenshots at 360 px]: at the old cap
+  1.6 the reader title rose out of its 56 px bar and "Hitam" left the screen. Fixed (bar text max 1.3x, theme row in
+  two rows of three at large sizes) with an e2e test that fails without each fix. The page now gets the phone's own
+  curve at 14 sp (Android 14+ grows large text less), so 200 % no longer means 2x; the cap stays 1.6 [reasoned: at
+  2.0 the "Cara baca" labels collide and the bottom bar overflows]. Smoke step 14 checks the curve on API 34/35.
+  No JS sets font sizes inline [verified: only the cover SVG, which scales with the cover].
+- G48 cover title: cut to 240 characters before any work (test: 1.6 M characters).
+- G47/M24 icons: sprite is not `display:none` [verified]; new pixel test: the solid copy is filled with its cut-outs,
+  two unpressed copies of the same symbol stay identical; removing the mask or hiding the sprite fails it.
+- CI run of 2861ba6 failed (GPT) [verified]: Play services died (NOTE now). The next run (aa8b8de) failed on Claude's
+  own bug in that fix (`RC_GMS` unset under `set -u`), with 38/38 checks passed before it; fixed.
+
+Rejected or not applicable:
+- M20 (Gemini) old keystore in the public history: not the case [verified three ways: no keystore path in any of
+  the 11 commits, the old keystore blob is not among the repo's objects, the old password appears in no commit]. The
+  key only exists in the owner's private repo history.
+- M23 API 35 Back flake: agreed, no code change without new evidence; diagnosis is printed when it happens.
+
+Open, needs the owner's phone: install over 0.2.2; Back by button and edge swipe from WhatsApp; cold start and 50+
+MB scans; "Timpa" on the phone's real DocumentsUI provider; font size 130 % and max; Dengar voice.

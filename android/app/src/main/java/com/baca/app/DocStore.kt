@@ -109,26 +109,26 @@ class DocStore(private val ctx: Context) {
         return ctx.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
     }
 
-    /** Replaces the document's bytes with [src] (the annotated PDF). Returns the updated entry or null. */
-    /**
-     * Replaces the document's bytes with [src]. A local copy is written next to it, synced, then renamed over it.
-     * A file outside NoTrix (picked with a write grant) cannot be replaced atomically, so its old content is kept
-     * in a journal first: if writing fails it is written back at once, and if NoTrix dies mid-write it is written
-     * back at the next start ([recoverOverwrites]).
-     */
-    /** Bytes still missing when the last overwrite was refused for lack of free space, else 0. */
+    /** Bytes still missing when the last overwrite was refused for lack of free space (-1: amount unknown), else 0. */
     @Volatile var lastShortBy = 0L
 
-    // Overwriting needs room for one more copy (the backup or the temp file) before the original is touched
-    // (Gemini M12): refuse up front instead of failing half-way on a full phone.
+    // Overwriting a local copy needs room for one more copy (the temp file) before the original is touched
+    // (Gemini M12): refuse up front instead of failing half-way on a full phone. Files outside NoTrix: [SafeIo.overwrite].
     private fun roomFor(where: File, need: Long): Boolean {
-        val want = need + (8L shl 20)
+        val want = need + SafeIo.reserve(need)
         val free = where.usableSpace
         lastShortBy = if (free < want) want - free else 0L
         if (lastShortBy > 0) Log.w(TAG, "overwrite refused: ${lastShortBy shr 20} MB short")
         return lastShortBy == 0L
     }
 
+    /**
+     * Replaces the document's bytes with [src] (the annotated PDF); returns the updated entry or null. A local copy
+     * is written next to it, synced, then renamed over it. A file outside NoTrix (picked with a write grant) cannot
+     * be replaced atomically: [SafeIo.overwrite] keeps its old content in a journal until the new content is read
+     * back and verified, writes it back at once if not, and [recoverOverwrites] does so at the next start if NoTrix
+     * died mid-write.
+     */
     fun overwrite(id: String, src: File): Entry? {
         lastShortBy = 0L
         val e = get(id) ?: return null
@@ -138,42 +138,18 @@ class DocStore(private val ctx: Context) {
                 val dst = localFile(id)
                 val tmp = File(dir, "$id.new")
                 copySynced(src, tmp)
-                if (!tmp.renameTo(dst)) { tmp.delete(); return null }
+                if (tmp.length() != src.length() || !tmp.renameTo(dst)) { tmp.delete(); return null }
             } else {
                 if (!canWrite(id)) return null
-                val uri = Uri.parse(e.uri)
-                val bak = File(journal, "$id.bak")
-                val mark = File(journal, "$id.writing")
-                val expected = sizeOf(uri)
-                if (!roomFor(journal, if (expected >= 0) expected else src.length())) return null
-                // The backup must be complete and on disk before the original is touched (Gemini M12, GPT G32).
-                try {
-                    val n = ctx.contentResolver.openInputStream(uri)?.use { input -> bak.outputStream().use { out -> copyCapped(input, out, Long.MAX_VALUE).also { out.fd.sync() } } }
-                        ?: return null
-                    if (expected >= 0 && n != expected) throw java.io.IOException("backup has $n of $expected bytes")
-                } catch (ex: Exception) {
-                    bak.delete()
-                    throw ex
-                }
-                writeAtomic(mark, e.uri) // the mark (holding the URI) is the commit record: durable before "wt"
-                try {
-                    writeTo(uri, src)
-                } catch (ex: Exception) {
-                    Log.w(TAG, "overwrite failed, writing the old content back: ${ex.javaClass.simpleName}")
-                    try {
-                        writeTo(uri, bak)
-                        mark.delete()
-                        bak.delete()
-                    } catch (_: Exception) {
-                        Log.w(TAG, "restore failed; will retry at next start")
-                    }
-                    return null
-                }
-                mark.delete()
-                bak.delete()
+                // Backup, commit mark, write, read back and compare; undone at once or at next start (GPT G41-G43).
+                SafeIo.overwrite(target(Uri.parse(e.uri)), src, journal, id, e.uri) { journal.usableSpace }
             }
+        } catch (ex: SafeIo.NoRoom) {
+            lastShortBy = ex.shortBy
+            Log.w(TAG, "overwrite refused: no room (${if (ex.shortBy > 0) "${ex.shortBy shr 20} MB short" else "original size unknown"})")
+            return null
         } catch (ex: Exception) {
-            Log.w(TAG, "overwrite failed: ${ex.javaClass.simpleName}")
+            Log.w(TAG, "overwrite failed: ${ex.javaClass.simpleName} ${ex.message}")
             return null
         }
         synchronized(this) {
@@ -187,28 +163,16 @@ class DocStore(private val ctx: Context) {
 
     /** An overwrite that NoTrix did not finish (killed mid-write): put the old content back. */
     private fun recoverOverwrites() {
-        for (mark in journal.listFiles { f -> f.name.endsWith(".writing") } ?: emptyArray()) {
-            val bak = File(journal, mark.name.removeSuffix(".writing") + ".bak")
-            try {
-                if (bak.exists()) writeTo(Uri.parse(mark.readText()), bak)
-                Log.w(TAG, "unfinished overwrite undone")
-                mark.delete()
-                bak.delete()
-            } catch (ex: Exception) {
-                Log.w(TAG, "could not undo an unfinished overwrite: ${ex.javaClass.simpleName}")
-            }
-        }
-        // A backup without a mark belongs to an overwrite that finished.
-        journal.listFiles { f -> f.name.endsWith(".bak") && !File(journal, f.name.removeSuffix(".bak") + ".writing").exists() }?.forEach { it.delete() }
+        val left = journal.listFiles { f -> f.name.endsWith(".writing") }?.size ?: 0
+        val undone = SafeIo.recover(journal) { target(Uri.parse(it)) }
+        if (left > 0) Log.w(TAG, "unfinished overwrites: $undone of $left undone")
     }
 
-    fun writeTo(uri: Uri, src: File) {
-        val out = ctx.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("no output stream")
-        out.use { o ->
-            src.inputStream().use { it.copyTo(o, 256 * 1024) }
-            o.flush()
-            (o as? java.io.FileOutputStream)?.fd?.sync()
-        }
+    /** A content URI as a [SafeIo.Target]. */
+    fun target(uri: Uri) = object : SafeIo.Target {
+        override fun read() = try { ctx.contentResolver.openInputStream(uri) } catch (_: Exception) { null }
+        override fun write() = ctx.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("no output stream")
+        override fun size() = sizeOf(uri)
     }
 
     /** Length of a content URI's data, or -1 when the provider does not say. */
@@ -244,19 +208,6 @@ class DocStore(private val ctx: Context) {
         src.inputStream().use { input -> java.io.FileOutputStream(dst).use { out -> input.copyTo(out, 256 * 1024); out.fd.sync() } }
     }
 
-    /** Copies at most [max] bytes; a longer stream throws (an endless or huge stream must not fill the disk). */
-    private fun copyCapped(input: java.io.InputStream, out: java.io.OutputStream, max: Long): Long {
-        val buf = ByteArray(256 * 1024)
-        var n = 0L
-        while (true) {
-            val r = input.read(buf)
-            if (r < 0) return n
-            n += r
-            if (n > max) throw java.io.IOException("stream longer than $max bytes")
-            out.write(buf, 0, r)
-        }
-    }
-
     private fun describe(uri: Uri): Pair<String, Long>? {
         var name: String? = null
         var size = -1L
@@ -290,7 +241,7 @@ class DocStore(private val ctx: Context) {
         copier.execute {
             val tmp = File(dir, "$id.part")
             try {
-                ctx.contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { copyCapped(input, it, MAX_COPY_BYTES) } }
+                ctx.contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { SafeIo.copyCapped(input, it, MAX_COPY_BYTES) } }
                     ?: return@execute
                 val dst = localFile(id)
                 if (!tmp.renameTo(dst)) return@execute

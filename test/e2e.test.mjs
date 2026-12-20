@@ -239,6 +239,31 @@ test("design 0.3.0: icons are two-tone, a pressed button switches to the solid d
   const missing = await page.evaluate(() => [...new Set([...document.querySelectorAll("use")].map((u) => u.getAttribute("href")))]
     .filter((h) => h.startsWith("#") && !document.querySelector(h)));
   assert.deepEqual(missing, []);
+  // The solid drawing cuts its details out with a <mask> inside the symbol (Gemini M24, GPT G47): the sprite must
+  // stay rendered (a display:none sprite drops masks in Chromium), and two copies of one symbol must not share state.
+  assert.notEqual(await page.evaluate(() => getComputedStyle(document.querySelector("#i-bookmark").ownerSVGElement).display), "none");
+  await page.evaluate(() => {
+    const box = document.createElement("div");
+    box.id = "icTwin";
+    box.style.cssText = "position:fixed;left:0;top:200px;z-index:999;background:#fff;color:#000;display:flex;gap:8px;padding:8px";
+    box.innerHTML = ["", "--ic-off:none;--ic-on:inline", ""].map((v, i) => `<svg id="tw${i}" style="width:48px;height:48px;${v}"><use href="#i-bookmark"/></svg>`).join("");
+    document.body.append(box);
+  });
+  const ink = async (id) => { const png = await page.locator(`#${id}`).screenshot(); return png; };
+  const [a, solid, b] = [await ink("tw0"), await ink("tw1"), await ink("tw2")];
+  const dark = (png) => page.evaluate(async (b64) => {
+    const img = new Image(); img.src = "data:image/png;base64," + b64; await img.decode();
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    const g = c.getContext("2d"); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data; let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 300) n++;
+    return n / (c.width * c.height);
+  }, png.toString("base64"));
+  const [da, ds, db] = [await dark(a), await dark(solid), await dark(b)];
+  assert.ok(da > 0.03, `two-tone icon drew almost nothing (${da})`);
+  assert.ok(ds > da * 1.4, `solid copy not filled: solid ${ds} vs two-tone ${da}`);
+  assert.ok(ds < 0.95, `solid copy lost its cut-outs (${ds})`);
+  assert.ok(Math.abs(da - db) < 0.005, "the two unpressed copies must look the same");
   assert.deepEqual(errors, []);
   await ctx.close();
 });
@@ -706,9 +731,9 @@ test("two pages side by side, and page dimming in the browser", { skip }, async 
 
 // Android shell emulated in the page: /doc/<id> served like MainActivity.serveDoc (parts via ?from=&to=).
 // `ctl.fail(from)` decides per part whether to drop it; `ctl.total` overrides the reported file length.
-async function androidWithDoc(failFromPart = 0, { size, fontScale } = {}) {
+async function androidWithDoc(failFromPart = 0, { size, fontScale, width = 412 } = {}) {
   const pdf = await (await import("node:fs/promises")).readFile(fx("tebal.pdf"));
-  const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true });
+  const ctx = await browser.newContext({ viewport: { width, height: 915 }, isMobile: true, hasTouch: true });
   const served = [];
   const ctl = { fail: () => false, total: null, version: "v1" };
   await ctx.route("**/doc/**", (r) => {
@@ -845,6 +870,35 @@ test("phone font size (Android fontScale) scales NoTrix's own text, never the PD
   assert.ok(Math.abs(big.title - one.title * 1.3) < 0.6, `UI title ${one.title} -> ${big.title}`);
   assert.equal(big.pdf, one.pdf, "PDF text layer must not change with the phone font size");
   assert.equal(huge.fs, "1.6", "capped so the bars still fit");
+});
+
+// Round 3 (GPT G46): at the largest UI text (phone at 200 %, clamped to 1.6) on a narrow 360 px phone, the reader's
+// title stayed above its fixed 56 px bar and "Hitam" left the screen in the view sheet. Nothing may be cut off there.
+test("largest UI text on a 360 px phone: top bar and view sheet keep every label whole", { skip }, async () => {
+  const { ctx, page, errors } = await androidWithDoc(0, { fontScale: 2, width: 360 });
+  await page.waitForSelector(".page[data-page-number='1'] canvas");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--fs").trim()), "1.6");
+  await page.evaluate(() => document.getElementById("moreBtn").click());
+  await page.waitForSelector("#viewSheet:not([hidden])");
+  await page.waitForTimeout(400); // sheet slide-in
+  const cut = await page.evaluate(() => {
+    const out = [];
+    const within = (r, b) => r.top >= b.top - 1 && r.bottom <= b.bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1;
+    const bar = document.querySelector("#reader .top-bar").getBoundingClientRect();
+    for (const id of ["docTitle", "docSub"]) if (!within(document.getElementById(id).getBoundingClientRect(), bar)) out.push(`#${id} outside the top bar`);
+    const sheet = document.getElementById("viewSheet").getBoundingClientRect();
+    const screen = { top: -1e9, bottom: 1e9, left: 0, right: innerWidth };
+    for (const e of document.querySelectorAll("#viewSheet button, #viewSheet span, #viewSheet b, #viewSheet h3")) {
+      const r = e.getBoundingClientRect();
+      if (!r.width || !r.height || !e.textContent.trim()) continue;
+      if (!within(r, screen) || r.left < sheet.left - 1 || r.right > sheet.right + 1) out.push(`"${e.textContent.trim()}" off the sheet`);
+      else if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).textOverflow !== "ellipsis") out.push(`"${e.textContent.trim()}" cut (${e.scrollWidth} > ${e.clientWidth})`);
+    }
+    return out;
+  });
+  assert.deepEqual(cut, []);
+  assert.deepEqual(errors, []);
+  await ctx.close();
 });
 
 // Round-2 review M18: every control can be hit across 48x48 CSS px, and text meets WCAG AA contrast in all themes.

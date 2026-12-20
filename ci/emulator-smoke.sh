@@ -395,6 +395,7 @@ else
 fi
 
 # 12) A crashed WebView renderer (huge PDFs can do that) must not take the app down.
+RC_GMS=
 adb logcat -c
 timeout 30 adb shell am start -W -n $PKG/.MainActivity >/dev/null
 wait_log "BACA recents n=" 20 >/dev/null
@@ -416,6 +417,56 @@ if [ -n "$PID" ] && adb forward tcp:9335 "localabstract:webview_devtools_remote_
   fi
 else
   bad "DevTools socket not found for the renderer test"
+fi
+
+# 13) Back as an edge swipe (gesture navigation, how the owner's Android 15 phone is set up), not only KEYCODE_BACK
+# (GPT G44): the swipe must reach onBackPressed (predictive back is opted out in the manifest) and leave the app.
+# Gesture navigation needs API 29+; if the emulator cannot switch to it, the step is a NOTE, not a pass.
+if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 29 ] && adb shell pidof $PKG >/dev/null; then
+  nav() { adb shell settings get secure navigation_mode 2>/dev/null | tr -d '\r'; }
+  NAV0=$(nav)
+  if [ "$NAV0" != 2 ]; then adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1; sleep 4; fi
+  if [ "$(nav)" = 2 ]; then
+    adb logcat -c
+    view buku.pdf
+    wait_log "BACA rendered page" 30 >/dev/null
+    sleep 1
+    read -r W H <<EOF2
+$(adb shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*\)x\([0-9]*\)$/\1 \2/p' | tail -1)
+EOF2
+    adb shell input swipe 2 $((H / 2)) $((W / 2)) $((H / 2)) 250
+    for _ in 1 2 3 4 5 6 7 8; do sleep 1; front || break; done
+    if log | grep -q "back pressed"; then
+      if front; then bad "edge swipe: Back reached NoTrix but it stayed in front"; else pass "edge-swipe Back goes through onBackPressed and leaves the app"; fi
+    elif front; then echo "NOTE: edge swipe was not taken as Back on this emulator; gesture Back untested in this run"
+    else bad "edge swipe left the app without onBackPressed (system handled Back itself)"; fi
+  else
+    echo "NOTE: gesture navigation not available on this image (navigation_mode=$(nav)); gesture Back untested"
+  fi
+  [ "$NAV0" != 2 ] && adb shell cmd overlay disable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1
+fi
+
+# 14) Phone text size (GPT G46): NoTrix reads the phone's own curve at 14 sp. Android 14+ grows text non-linearly,
+# so at 200 % the UI factor must be below 2; older Android scales linearly (factor = font_scale).
+if adb shell pidof $PKG >/dev/null; then
+  SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+  adb logcat -c
+  timeout 30 adb shell am start -W -n $PKG/.MainActivity >/dev/null
+  sleep 1
+  adb shell settings put system font_scale 2.0
+  if wait_log "text scale font=2.0" 15; then
+    UI=$(log | grep -oE "text scale font=2.0 ui=[0-9.]+" | tail -1 | sed 's/.*ui=//')
+    echo "text scale at 200 %: ui=$UI (API $SDK)"
+    if [ "$SDK" -ge 34 ]; then
+      awk -v u="$UI" 'BEGIN { exit !(u > 1.2 && u < 1.99) }' && pass "Android 14+: UI text follows the phone's non-linear curve" || bad "UI factor $UI at 200 % (expected non-linear, 1.2-2)"
+    else
+      awk -v u="$UI" 'BEGIN { exit !(u > 1.99 && u < 2.01) }' && pass "UI text factor = font_scale before Android 14" || bad "UI factor $UI at 200 % (expected 2)"
+    fi
+  else
+    echo "NOTE: no configuration change seen for font_scale 2.0; text scale untested in this run"
+  fi
+  adb shell settings put system font_scale 1.0
+  sleep 2
 fi
 
 if adb shell pidof $PKG >/dev/null; then pass "app alive at the end"

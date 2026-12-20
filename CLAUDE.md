@@ -23,15 +23,19 @@ and say plainly what is verified and what is not.
 - This repo is **public**: nothing private about the owner goes in (no personal data, logs, screenshots with names).
 
 ## Build, test, release
-- Tests: `npm ci && npm run vendor && npm test` (unit + Playwright in mobile Chromium). With `OLD_CHROMES` set
+- Tests: `npm ci && npm run vendor && npm test` (unit + Playwright in mobile Chromium). JVM tests of the safe-write
+  code (`SafeIo.kt`: short writes, failed restores, unknown sizes, full phone): `cd android && ./gradlew testDebugUnitTest`. With `OLD_CHROMES` set
   (`eval "$(bash scripts/old-chromes.sh <dir>)"`) `test/compat.test.mjs` also runs the reader in real Chrome 113 and 124.
 - CI `.github/workflows/android.yml`: web tests + `compat-check` on Node 20, emulator smoke (`ci/emulator-smoke.sh`,
   API 30 + 34 + 35; 35 = the owner's Android 15) on every push. Publishes release `notrix-latest` only for a commit
   whose message contains `[release]`, or a manual run with `release: true`.
-- **Signing**: the release key is NOT in the repo. The release job writes it from the secrets `NOTRIX_KEYSTORE_B64` /
-  `NOTRIX_KEYSTORE_PASSWORD` (alias `baca`) and refuses an APK whose certificate SHA-256 is not
+- **Signing**: the release key is NOT in the repo. The release job builds the APK without any secret
+  (`npm ci --ignore-scripts`), then a separate step writes the key from the secrets `NOTRIX_KEYSTORE_B64` /
+  `NOTRIX_KEYSTORE_PASSWORD` (alias `baca`), signs with `apksigner` only and deletes the key on exit. It refuses an APK
+  with more than one signer, a certificate SHA-256 other than
   `f97254c97a75954640812fdb7cd2be4b16fcaf52918237e7fb784bcabb0e24f4` (the key of every installed NoTrix, so updates
-  install without uninstalling). Without the env vars Gradle signs with the Android debug key. Never commit a keystore.
+  install without uninstalling), or a package/version that differs from `build.gradle.kts`. The `signing` check job
+  and the release run on main only; the workflow token is read-only except in the release job. Never commit a keystore.
 
 ## Technical notes
 - Kotlin shell (`android/`: WebView, "Buka dengan"/share intents, local server for `/doc/<id>`, volume keys) around
@@ -50,8 +54,10 @@ and say plainly what is verified and what is not.
   up to 0.2.0. Parts are retried 3x, cancelled on abort, checked against `X-Doc-Length` / `X-Doc-Version` (content
   hash: a file that changed is reopened, not mixed); a failing part offers "Coba lagi" after opening.
 - Saving: base64 chunks `saveChunk` (numbered) + `saveCommit` (total + SHA-256 + `%PDF-` checked). Save-as-copy
-  survives process death (`files/saving/pending.json`); external "Timpa" is journaled (`files/overwrite/`, undone at
-  next start). `file://` intents are refused. CSP meta in `web/index.html` (inline script hash checked by `test/csp.test.mjs`).
+  survives process death (`files/saving/pending.json`; if that record cannot be written the PDF goes to the shelf
+  instead). External "Timpa" goes through `SafeIo.overwrite`: complete backup in `files/overwrite/`, commit mark, write,
+  then read back and compare SHA-256 before the backup goes; a mismatch is undone at once, and at next start if NoTrix
+  died. Unknown original size: the backup is capped by free space and the overwrite refused if it does not fit. `file://` intents are refused. CSP meta in `web/index.html` (inline script hash checked by `test/csp.test.mjs`).
 - Modules: `library.js` (shelf), `annotate.js` (PDF.js editor; pen strokes only become annotations when the mode
   changes, so "something to undo" counts as unsaved and save() commits first), `pagegrid.js`, `speak.js` (TTS via
   native `ttsSpeak` or Web Speech), `autoscroll.js`, `ui.js`. The emulator smoke drives the bridge over DevTools

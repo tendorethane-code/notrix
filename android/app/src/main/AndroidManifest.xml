@@ -8,6 +8,7 @@
         </intent>
     </queries>
     <application
+        android:enableOnBackInvokedCallback="false"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="NoTrix"

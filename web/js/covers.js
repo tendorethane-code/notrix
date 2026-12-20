@@ -18,7 +18,8 @@ const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">
 
 /** Title -> at most `max` lines of about `width` characters; a cut title ends with "…". */
 export function wrapTitle(title, width = 12, max = 4) {
-  const words = String(title).replace(/[_]+/g, " ").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  // Only the start can show (4 short lines): a provider's huge name costs no work (GPT G48).
+  const words = String(title).slice(0, 240).replace(/[_]+/g, " ").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   if (!words.length) return ["Tanpa judul"];
   const lines = [];
   let cur = "";
@@ -38,7 +39,7 @@ export function wrapTitle(title, width = 12, max = 4) {
 let uid = 0;
 /** SVG markup of the placeholder cover for `title` (3:4, fills its box). */
 export function clothCover(title) {
-  const [bg, gold] = CLOTH[titleHash(String(title)) % CLOTH.length];
+  const [bg, gold] = CLOTH[titleHash(String(title).slice(0, 240)) % CLOTH.length];
   const id = "pc" + ++uid;
   const lines = wrapTitle(title);
   const fs = lines.length > 3 ? 14 : 16;

@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersion = "0.2.2"
+val appVersion = "0.3.0"
 
 android {
     namespace = "com.baca.app"
@@ -13,7 +13,7 @@ android {
         applicationId = "com.baca.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
+        versionCode = 5
         versionName = appVersion
     }
 
@@ -59,6 +59,11 @@ android {
     buildFeatures {
         buildConfig = true
     }
+}
+
+dependencies {
+    // JVM tests of SafeIo (src/test): plain java.io, no device needed.
+    testImplementation("junit:junit:4.13.2")
 }
 
 val checkWebVendor by tasks.registering {

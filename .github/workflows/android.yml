@@ -11,12 +11,15 @@ on:
         type: boolean
         default: false
 
+# Read-only token by default; only the release job may write (GPT G40).
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: notrix-android-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push cancels a stale run, except on main: a release cancelled half-way through publishing would leave
+  # the tag and the downloadable APK out of step (Gemini M21).
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Public repo: Actions minutes are free, so the emulators run on every push. Publishing stays deliberate
 # (owner's rule: no release until the version is finished): a [release] commit or a manual run with release = true.
@@ -26,6 +29,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -49,7 +54,9 @@ jobs:
   # Separate job: the emulator needs the disk space that Playwright's browser would take.
   # Cheap check on every push: the release key in the secrets opens with its password and is the key of the
   # installed app. Missing secrets only warn (tests do not need them); a wrong key fails here, long before a release.
+  # Only on main (GPT G40): no other branch, nor a manual run of one, gets the key.
   signing:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -89,6 +96,8 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost "$AGENT_TOOLSDIRECTORY/CodeQL" || true
           df -h / | tail -1
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -99,7 +108,7 @@ jobs:
       - name: APK (runner already has the Android SDK)
         run: |
           npm ci && npm run vendor
-          cd android && echo "sdk.dir=$ANDROID_HOME" > local.properties && ./gradlew --no-daemon -q assembleDebug
+          cd android && echo "sdk.dir=$ANDROID_HOME" > local.properties && ./gradlew --no-daemon -q assembleDebug testDebugUnitTest
       - name: ImageMagick (screenshot check)
         run: sudo apt-get install -y -qq imagemagick >/dev/null
       - name: Enable KVM
@@ -130,14 +139,20 @@ jobs:
 
   # The release key is not in the repo: it comes from the secrets NOTRIX_KEYSTORE_B64 + NOTRIX_KEYSTORE_PASSWORD,
   # and the APK is refused unless it carries the certificate installed phones already have (same key as notrix-latest).
+  # The key never shares a step with npm or Gradle (GPT G40): the APK is built first without secrets, then only
+  # apksigner (Android SDK) sees the key, which is deleted when that step ends, whatever happened.
   release:
     needs: [web, emulator, signing]
     # Only from main: a [release] commit on any other branch never publishes.
     if: github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[release]') || (github.event_name == 'workflow_dispatch' && inputs.release))
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -145,48 +160,61 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Release key from secrets
+      - name: Build APK (no secrets here; npm runs no install scripts)
+        run: |
+          npm ci --ignore-scripts && npm run vendor
+          cd android && echo "sdk.dir=$ANDROID_HOME" > local.properties && ./gradlew --no-daemon -q assembleRelease
+          v=$(sed -n 's/^val appVersion = "\(.*\)"/\1/p' app/build.gradle.kts)
+          c=$(sed -n 's/^ *versionCode = \([0-9]*\)$/\1/p' app/build.gradle.kts)
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "APP_CODE=$c" >> "$GITHUB_ENV"
+          echo "BT=$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/unsigned.apk"
+      - name: Sign with the release key
         env:
           KS_B64: ${{ secrets.NOTRIX_KEYSTORE_B64 }}
           KS_PW: ${{ secrets.NOTRIX_KEYSTORE_PASSWORD }}
         run: |
+          set -eu
           if [ -z "$KS_B64" ] || [ -z "$KS_PW" ]; then
             echo "::error::Secrets NOTRIX_KEYSTORE_B64 / NOTRIX_KEYSTORE_PASSWORD missing: no release without the real key"; exit 1
           fi
-          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/notrix.keystore"
-          echo "NOTRIX_KEYSTORE=$RUNNER_TEMP/notrix.keystore" >> "$GITHUB_ENV"
-      - name: Build APK
-        env:
-          NOTRIX_KEYSTORE_PASSWORD: ${{ secrets.NOTRIX_KEYSTORE_PASSWORD }}
+          k="$RUNNER_TEMP/notrix.keystore"
+          trap 'rm -f "$k"' EXIT
+          printf '%s' "$KS_B64" | base64 -d > "$k"
+          # Replaces the build's debug signature (v2 + v3; minSdk 26 needs no v1).
+          "$BT/apksigner" sign --ks "$k" --ks-key-alias baca --ks-pass env:KS_PW --key-pass env:KS_PW \
+            --out "NoTrix-${APP_VERSION}.apk" "$RUNNER_TEMP/unsigned.apk"
+      - name: Right key, one signer, right package and version?
         run: |
-          npm ci && npm run vendor
-          cd android && echo "sdk.dir=$ANDROID_HOME" > local.properties && ./gradlew --no-daemon -q assembleRelease
-          v=$(sed -n 's/^val appVersion = "\(.*\)"/\1/p' app/build.gradle.kts)
-          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
-          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/NoTrix-$v.apk"
-          rm -f "$NOTRIX_KEYSTORE"
-      - name: Signed with the installed app's key?
-        run: |
-          bt="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          got=$("$bt/apksigner" verify --print-certs "NoTrix-${APP_VERSION}.apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
-          want=f97254c97a75954640812fdb7cd2be4b16fcaf52918237e7fb784bcabb0e24f4
-          echo "certificate SHA-256: $got"
-          [ "$got" = "$want" ] || { echo "::error::wrong signing certificate"; exit 1; }
+          set -eu
+          APK="NoTrix-${APP_VERSION}.apk"
+          out=$("$BT/apksigner" verify --verbose --print-certs --min-sdk-version 26 "$APK")
+          echo "$out" | grep -E "^Verified using|^Number of signers|certificate SHA-256"
+          # Exactly one signer (GPT G45): a second one could hide behind a matching first certificate.
+          echo "$out" | grep -qx "Number of signers: 1" || { echo "::error::expected exactly one signer"; exit 1; }
+          got=$(echo "$out" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          [ "$got" = "f97254c97a75954640812fdb7cd2be4b16fcaf52918237e7fb784bcabb0e24f4" ] || { echo "::error::wrong signing certificate: $got"; exit 1; }
+          b=$("$BT/aapt2" dump badging "$APK" | head -1)
+          echo "$b"
+          echo "$b" | grep -q "^package: name='com.baca.app' versionCode='${APP_CODE}' versionName='${APP_VERSION}' " \
+            || { echo "::error::package/version in the APK do not match build.gradle.kts (${APP_VERSION} / ${APP_CODE})"; exit 1; }
       - name: Publish notrix-latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -eu
           APK="NoTrix-${APP_VERSION}.apk"
-          git tag -f notrix-latest "$GITHUB_SHA"
-          git push -f origin refs/tags/notrix-latest
           notes="Build otomatis dari commit ${GITHUB_SHA::7} (branch ${GITHUB_REF_NAME}). Lulus tes web (Chromium mode HP) + tes emulator Android 11, 14 dan 15.
 
           Cara pasang: buka halaman ini di HP, download **${APK}**, buka filenya, izinkan pasang dari sumber ini kalau ditanya. Setelah itu buka PDF dari WhatsApp / File Manager, pilih **NoTrix**, lalu **Selalu**."
           if gh release view notrix-latest >/dev/null 2>&1; then
-            gh release edit notrix-latest --title "NoTrix ${APP_VERSION} (Android)" --notes "$notes" --prerelease
-            # Upload first, then remove older APKs: a run cancelled in between never leaves the page without an APK.
+            # New APK first, then old APKs out, then title/notes, and the tag last (GPT G45): a run stopped at any
+            # point never leaves the page without an APK, nor notes and tag describing an APK that is not there.
             gh release upload notrix-latest "$APK" --clobber
             for a in $(gh release view notrix-latest --json assets --jq '.assets[].name'); do [ "$a" = "$APK" ] || gh release delete-asset notrix-latest "$a" -y; done
+            gh release edit notrix-latest --title "NoTrix ${APP_VERSION} (Android)" --notes "$notes" --prerelease
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/notrix-latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null
           else
-            gh release create notrix-latest "$APK" --title "NoTrix ${APP_VERSION} (Android)" --notes "$notes" --prerelease
+            gh release create notrix-latest "$APK" --target "$GITHUB_SHA" --title "NoTrix ${APP_VERSION} (Android)" --notes "$notes" --prerelease
           fi

@@ -30,3 +30,13 @@ test("covers: ids are unique per cover (two covers on one page must not share pa
   assert.ok(a.length > 0);
   for (const id of a) assert.ok(!b.includes(id), `shared id ${id}`);
 });
+
+test("covers: a huge provider name is cut before any work (GPT G48)", () => {
+  const huge = "Laporan ".repeat(200_000); // 1.6 M characters
+  const t0 = performance.now();
+  const lines = wrapTitle(huge);
+  const svg = clothCover(huge);
+  assert.ok(performance.now() - t0 < 200, "should not walk the whole name");
+  assert.ok(lines.length <= 4 && lines.at(-1).endsWith("…"));
+  assert.ok(svg.length < 5000, `cover markup ${svg.length} chars`);
+});

@@ -130,7 +130,9 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (jsReady) send(JSONObject().put("type", "system").put("dark", systemDark()).put("fontScale", newConfig.fontScale.toDouble()))
+        val ts = textScale(newConfig)
+        if (BuildConfig.DEBUG) Log.d(TAG, "text scale font=${newConfig.fontScale} ui=$ts")
+        if (jsReady) send(JSONObject().put("type", "system").put("dark", systemDark()).put("fontScale", ts))
     }
 
     override fun onDestroy() {
@@ -255,7 +257,7 @@ class MainActivity : Activity() {
                     .put("systemDark", systemDark())
                     // Android Settings > font size. textZoom stays 100 (it would also scale the PDF text layer and
                     // misplace selection), so the page scales its own UI text with this (M18, round 2).
-                    .put("fontScale", resources.configuration.fontScale.toDouble())
+                    .put("fontScale", textScale(resources.configuration))
                     // Files above this size load by parts. Debug builds use a tiny value so CI exercises it.
                     .put("rangeFrom", if (BuildConfig.DEBUG) 100_000 else 16_000_000)
                     .put("webview", if (Build.VERSION.SDK_INT >= 26) WebView.getCurrentWebViewPackage()?.versionName ?: "" else "")
@@ -445,6 +447,7 @@ class MainActivity : Activity() {
                     savedEvent(token, e, when {
                         e != null -> null
                         short > 0 -> "Ruang HP kurang ${(short + (1L shl 20) - 1) shr 20} MB buat menimpa dengan aman. File lamanya tetap utuh."
+                        short < 0 -> "Ruang HP nggak cukup buat menyimpan cadangan file ini dulu. File lamanya tetap utuh."
                         else -> "Gagal menimpa file ini. File lamanya tetap utuh."
                     })
                 }.start()
@@ -492,13 +495,27 @@ class MainActivity : Activity() {
             return
         }
         val grant = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        // Keep access to the chosen file across a restart, then record that writing starts.
-        try { contentResolver.takePersistableUriPermission(uri, grant) } catch (_: Exception) {}
+        // Keep access to the chosen file across a restart, then record that writing starts. Without the grant a
+        // restarted NoTrix cannot write there: finishCopy then keeps the marks on the shelf instead (GPT G42).
+        try { contentResolver.takePersistableUriPermission(uri, grant) } catch (ex: Exception) {
+            Log.w(TAG, "save: no persistable grant (${ex.javaClass.simpleName}); a restart mid-write keeps the copy on the shelf")
+        }
         val name = rec?.optString("name")?.takeIf { it.isNotEmpty() } ?: saveName
         try {
             writeAtomic(pendingFile(), JSONObject().put("token", token).put("file", f.name).put("name", name)
                 .put("state", "writing").put("dest", uri.toString()).put("at", System.currentTimeMillis()).toString())
-        } catch (_: Exception) {}
+        } catch (ex: Exception) {
+            // No record = no recovery if NoTrix dies mid-write (GPT G42): do not start the write. Keep the marks as a
+            // NoTrix copy instead (renamed in place, needs no free space), and drop the empty document the picker made.
+            Log.w(TAG, "save: writing record failed (${ex.javaClass.simpleName}); kept on the shelf instead")
+            deleteEmpty(uri)
+            pendingFile().delete()
+            val kept = docs.adopt(f, name)
+            savedEvent(token, null, if (kept != null) "Memori HP penuh, jadi coretan disimpan di rak NoTrix, bukan di folder itu."
+                else "Gagal menyimpan: memori HP penuh.")
+            if (kept != null && recovered) openInJs(kept, false)
+            return
+        }
         Thread { finishCopy(token, f, uri, grant or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION, name, recovered) }.start()
     }
 
@@ -506,9 +523,9 @@ class MainActivity : Activity() {
     private fun finishCopy(token: String, f: File, uri: Uri, flags: Int, name: String, recovered: Boolean) {
         var e: DocStore.Entry? = null
         try {
-            docs.writeTo(uri, f)
-            val written = docs.sizeOf(uri)
-            if (written >= 0 && written != f.length()) throw java.io.IOException("wrote $written of ${f.length()} bytes")
+            // Read back and compared (GPT G41). A new document has no old content at stake, so one that cannot be
+            // read back is accepted on the byte count.
+            SafeIo.writeChecked(docs.target(uri), f, mustVerify = false)
             e = docs.register(uri, flags)
             if (BuildConfig.DEBUG) Log.d(TAG, "save copy ok bytes=${f.length()} recovered=$recovered")
             pendingFile().delete()
@@ -828,7 +845,10 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
-    @Deprecated("Predictive back is not enabled; this is still called on all supported versions")
+    // The manifest opts out of predictive back (enableOnBackInvokedCallback="false", GPT G44): with targetSdk 35 that
+    // is already the default, and the explicit opt-out keeps this path when targetSdk moves to 36, where the default
+    // flips and onBackPressed would stop being called. Moving to OnBackInvokedCallback needs a real-phone test first.
+    @Deprecated("Predictive back is opted out in the manifest; this is still called on all supported versions")
     override fun onBackPressed() {
         if (!jsReady) {
             moveTaskToBack(true)
@@ -846,6 +866,19 @@ class MainActivity : Activity() {
                 if (!moved) @Suppress("DEPRECATION") super.onBackPressed()
             }
         }
+    }
+
+    /**
+     * The phone's text size as one factor for NoTrix's UI text. Android 14+ grows large text less than small text
+     * (non-linear, up to 200 %), so the factor is read off the phone's own curve at 14 sp, NoTrix's body text, instead
+     * of the raw fontScale (GPT G46). The page clamps it (uiFontScale in web/js/logic.js).
+     */
+    private fun textScale(c: Configuration): Double {
+        // applyDimension(SP) follows the non-linear curve on Android 14+ (the metrics carry it) and is
+        // fontScale x density before that, so the ratio is right on every version.
+        val dm = if (c == resources.configuration) resources.displayMetrics else createConfigurationContext(c).resources.displayMetrics
+        val px = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 14f, dm)
+        return if (px > 0f && dm.density > 0f) (px / (14f * dm.density)).toDouble() else c.fontScale.toDouble()
     }
 
     private fun share(e: DocStore.Entry) {
